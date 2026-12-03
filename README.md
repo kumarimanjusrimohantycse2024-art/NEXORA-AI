@@ -2,10 +2,11 @@
 
 **One Intelligence. Many Minds. Infinite Possibilities.**
 
-NEXORA AI is the foundation of a universal AI workspace built around a configurable
-agent registry and a modular API. This milestone provides a working React
-dashboard and FastAPI service; it does not connect to AI providers or claim to
-run agents.
+NEXORA AI is a universal AI workspace with a capability-based mission planner,
+a bounded shared execution service, and an optional server-side
+OpenAI-compatible model adapter. When no model provider is configured, execution
+uses clearly labelled deterministic scaffolds; it never presents those as AI
+responses or completed task deliverables.
 
 ## Repository layout
 
@@ -21,9 +22,13 @@ backend/                  FastAPI application
   app/
     api/                   Versionable API routes
     core/                  Environment configuration
-    schemas/               Pydantic response models
-    services/              Agent registry
-  tests/                   API endpoint tests
+    schemas/               Pydantic inputs and outputs
+    services/
+      execution/            Dependency-aware bounded executor
+      orchestrator/         Intent, planning, selection, synthesis
+      providers/            Provider interface and adapter
+      mission_state.py      Process-local mission state
+  tests/                   API and execution tests
 docs/                      Architecture notes
 .env.example               Local configuration template
 ```
@@ -85,15 +90,38 @@ python -m compileall backend\app
 - `GET /api/health` — service status
 - `GET /api/agents` — all configured agent profiles
 - `GET /api/agents/{agent_id}` — one profile, or a structured 404 response
+- `POST /api/missions/plan` — classify a goal and create a dependency-aware plan
+- `POST /api/missions/{mission_id}/execute` — start bounded asynchronous execution
+- `GET /api/missions` and `GET /api/missions/{mission_id}` — mission state/results
+- `GET /api/missions/{mission_id}/messages` — shared-service activity messages
+- `POST /api/missions/{mission_id}/cancel` — cancel pending/running work
+- `GET /api/orchestrator/status` — provider status and execution limits
 
 ## Current scope
 
-The dashboard, Agent Universe, Mission Control, Agent Messenger, Creative
-Studio, Knowledge Vault, and Settings are navigable and responsive. Agent
-profiles load from the backend. Mission execution, messaging, creative
-generation, persistence, authentication, and provider integrations are not
-implemented in this foundation and are presented as unavailable rather than
-simulated.
+The dashboard and Mission Control load mission history and status from the API.
+Nexus classifies common task intents with local rules, extracts category
+requirements, selects matching agent capabilities, and creates a dependency
+graph. Independent tasks may run concurrently; dependencies, failures,
+cancellation, maximum task count, concurrency, and mission timeout are handled
+by the shared executor.
+
+The eight agent profiles are not independent processes. A single backend
+execution service assigns work and records messages. Without a configured model
+provider, each specialist returns an explicit deterministic scaffold which
+states that no model inference, external research, code generation, or task
+deliverable was produced. A mission marked `completed` means the execution
+workflow finished; inspect its result mode before treating it as a deliverable.
+Mission state is process-local and is lost on backend restart.
+
+An optional OpenAI-compatible provider can be configured through backend
+environment variables documented in `.env.example`. The API key remains
+server-side. With the default configuration, `/api/orchestrator/status` reports
+`provider_not_configured`.
+
+The Agent Universe, Agent Messenger, Creative Studio, Knowledge Vault, and
+Settings screens remain available. Direct chat, content generation, persistent
+storage, authentication, and real agent independence are not implemented.
 
 See [docs/architecture.md](docs/architecture.md) for the architecture and
 extension points.

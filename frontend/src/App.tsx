@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
+  AlertCircle,
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
   AudioLines,
   BookOpen,
   Check,
+  CheckCircle2,
   ChevronDown,
   CircleHelp,
   Code2,
@@ -22,22 +24,39 @@ import {
   Layers3,
   LayoutDashboard,
   LifeBuoy,
+  LoaderCircle,
   Menu,
   MessageCircle,
   Network,
   Plus,
+  Play,
   Radio,
+  RotateCw,
   Search,
   Send,
   Settings,
   ShieldCheck,
   Sparkles,
+  Square,
   WandSparkles,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { fetchAgents } from "./lib/api";
+import {
+  cancelMission,
+  executeMission,
+  fetchAgents,
+  fetchMissions,
+  fetchMissionMessages,
+  fetchOrchestratorStatus,
+  planMission,
+} from "./lib/api";
 import type { AgentIcon, AgentProfile } from "./types/agent";
+import type {
+  Mission,
+  MissionMessage,
+  OrchestratorStatus,
+} from "./types/mission";
 
 type Screen =
   | "Dashboard"
@@ -86,6 +105,10 @@ function App() {
   const [loadingAgents, setLoadingAgents] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [missions, setMissions] = useState<Mission[]>([]);
+  const [loadingMissions, setLoadingMissions] = useState(true);
+  const [missionError, setMissionError] = useState<string | null>(null);
+  const [orchestratorStatus, setOrchestratorStatus] = useState<OrchestratorStatus | null>(null);
 
   const loadAgents = useCallback(async (signal?: AbortSignal) => {
     setLoadingAgents(true);
@@ -111,6 +134,32 @@ function App() {
     window.scrollTo(0, 0);
   }, [activeScreen]);
 
+  const refreshMissions = useCallback(async (silent = false) => {
+    if (!silent) setLoadingMissions(true);
+    try {
+      const result = await fetchMissions();
+      setMissions(result.missions);
+      setMissionError(null);
+    } catch (error) {
+      setMissionError(error instanceof Error ? error.message : "Unable to load missions.");
+    } finally {
+      if (!silent) setLoadingMissions(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshMissions();
+    void fetchOrchestratorStatus()
+      .then(setOrchestratorStatus)
+      .catch(() => setOrchestratorStatus(null));
+  }, [refreshMissions]);
+
+  useEffect(() => {
+    if (!missions.some((mission) => mission.status === "executing")) return;
+    const timer = window.setInterval(() => void refreshMissions(true), 900);
+    return () => window.clearInterval(timer);
+  }, [missions, refreshMissions]);
+
   const navigate = (screen: Screen) => {
     setActiveScreen(screen);
     setMobileNavOpen(false);
@@ -132,6 +181,7 @@ function App() {
         activeScreen={activeScreen}
         onNavigate={navigate}
         agentCount={agents.length}
+        providerStatus={orchestratorStatus?.provider_status ?? "provider_not_configured"}
         mobileOpen={mobileNavOpen}
         onClose={() => setMobileNavOpen(false)}
       />
@@ -180,12 +230,21 @@ function App() {
               transition={{ duration: 0.2 }}
             >
               {activeScreen === "Dashboard" && (
-                <Dashboard agents={agents} loading={loadingAgents} onNavigate={navigate} />
+                <Dashboard agents={agents} loading={loadingAgents} missions={missions} loadingMissions={loadingMissions} onNavigate={navigate} />
               )}
               {activeScreen === "Agent Universe" && (
                 <AgentUniverse agents={agents} loading={loadingAgents} />
               )}
-              {activeScreen === "Mission Control" && <MissionControl />}
+              {activeScreen === "Mission Control" && (
+                <MissionControl
+                  agents={agents}
+                  missions={missions}
+                  loading={loadingMissions}
+                  error={missionError}
+                  providerStatus={orchestratorStatus?.provider_status ?? "provider_not_configured"}
+                  onRefresh={refreshMissions}
+                />
+              )}
               {activeScreen === "Agent Messenger" && <AgentMessenger agents={agents} />}
               {activeScreen === "Creative Studio" && <CreativeStudio />}
               {activeScreen === "Knowledge Vault" && <KnowledgeVault />}
@@ -208,12 +267,14 @@ function Sidebar({
   activeScreen,
   onNavigate,
   agentCount,
+  providerStatus,
   mobileOpen,
   onClose,
 }: {
   activeScreen: Screen;
   onNavigate: (screen: Screen) => void;
   agentCount: number;
+  providerStatus: "configured" | "provider_not_configured";
   mobileOpen: boolean;
   onClose: () => void;
 }) {
@@ -249,7 +310,7 @@ function Sidebar({
         <div className="credits-card">
           <div className="credits-head"><span className="credits-icon"><Cpu size={15} /></span><span>Foundation status</span></div>
           <div className="credits-value">Preview <small>build</small></div>
-          <div className="credits-note">AI providers <span>Not connected</span></div>
+          <div className="credits-note">AI provider <span>{providerStatus === "configured" ? "Connected" : "Not configured"}</span></div>
         </div>
         <div className="help-link"><CircleHelp size={16} /> Foundation preview</div>
         <div className="sidebar-version"><span className="version-pill">BETA</span> v0.1.0 <span className="version-spacer" /> Foundation build</div>
@@ -280,10 +341,14 @@ function PageHeading({
 function Dashboard({
   agents,
   loading,
+  missions,
+  loadingMissions,
   onNavigate,
 }: {
   agents: AgentProfile[];
   loading: boolean;
+  missions: Mission[];
+  loadingMissions: boolean;
   onNavigate: (screen: Screen) => void;
 }) {
   return (
@@ -318,9 +383,9 @@ function Dashboard({
 
       <div className="stats-grid">
         <StatCard label="Configured agents" value={loading ? "—" : String(agents.length).padStart(2, "0")} icon={Network} detail="Profiles configured" color="violet" />
-        <StatCard label="Missions completed" value="—" icon={Check} detail="Mission execution not connected" color="blue" />
+        <StatCard label="Missions completed" value={loadingMissions ? "—" : String(missions.filter((mission) => mission.status === "completed").length)} icon={Check} detail={loadingMissions ? "Loading mission history" : "Recorded by the mission API"} color="blue" />
         <StatCard label="Knowledge items" value="—" icon={Database} detail="No knowledge source connected" color="cyan" />
-        <StatCard label="Active workflows" value="—" icon={Activity} detail="No workflows running" color="pink" />
+        <StatCard label="Active workflows" value={loadingMissions ? "—" : String(missions.filter((mission) => mission.status === "executing").length)} icon={Activity} detail="Current execution status" color="pink" />
       </div>
 
       <div className="dashboard-columns">
@@ -336,7 +401,17 @@ function Dashboard({
 
         <section className="panel missions-panel">
           <div className="panel-heading"><div><h3>Recent missions</h3><p>Your activity at a glance</p></div><Ellipsis size={18} className="muted-icon" aria-hidden="true" /></div>
-          <EmptyState icon={Radio} title="Your mission log is clear" detail="Missions will appear here once orchestration is connected." />
+          {missions.length ? (
+            <div className="dashboard-mission-list">
+              {missions.slice(0, 3).map((mission) => (
+                <button key={mission.id} className="dashboard-mission-row" onClick={() => onNavigate("Mission Control")}>
+                  <span className="mission-row-icon"><Radio size={14} /></span>
+                  <span className="dashboard-mission-copy"><strong>{mission.goal}</strong><small>{mission.subtasks.length} planned task{mission.subtasks.length === 1 ? "" : "s"} · {formatDate(mission.created_at)}</small></span>
+                  <MissionStatusBadge status={mission.status} />
+                </button>
+              ))}
+            </div>
+          ) : <EmptyState icon={Radio} title="Your mission log is clear" detail="Create a mission to see its plan and execution status here." />}
           <button className="panel-bottom-link" onClick={() => onNavigate("Mission Control")}><Plus size={15} /> Configure a mission</button>
         </section>
       </div>
@@ -404,20 +479,242 @@ function AgentAvatar({ agent, large = false }: { agent: AgentProfile; large?: bo
   return <div className={`agent-avatar ${AGENT_COLORS[agent.id] ?? "violet"} ${large ? "agent-avatar-large" : ""}`}><Icon size={large ? 22 : 17} strokeWidth={1.7} /></div>;
 }
 
-function MissionControl() {
+function MissionControl({
+  agents,
+  missions,
+  loading,
+  error,
+  providerStatus,
+  onRefresh,
+}: {
+  agents: AgentProfile[];
+  missions: Mission[];
+  loading: boolean;
+  error: string | null;
+  providerStatus: "configured" | "provider_not_configured";
+  onRefresh: (silent?: boolean) => Promise<void>;
+}) {
+  const [goal, setGoal] = useState("");
+  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<MissionMessage[]>([]);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const selectedMission =
+    missions.find((mission) => mission.id === selectedMissionId) ?? missions[0] ?? null;
+
+  useEffect(() => {
+    if (!selectedMission) {
+      setMessages([]);
+      return;
+    }
+    const controller = new AbortController();
+    const loadMessages = async () => {
+      try {
+        const response = await fetchMissionMessages(selectedMission.id, controller.signal);
+        setMessages(response.messages);
+        setMessagesError(null);
+      } catch (loadError) {
+        if (loadError instanceof DOMException && loadError.name === "AbortError") return;
+        setMessagesError(loadError instanceof Error ? loadError.message : "Unable to load activity.");
+      }
+    };
+    void loadMessages();
+    const timer =
+      selectedMission.status === "executing"
+        ? window.setInterval(() => void loadMessages(), 900)
+        : undefined;
+    return () => {
+      controller.abort();
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+  }, [selectedMission?.id, selectedMission?.status]);
+
+  const handlePlan = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (goal.trim().length < 8) return;
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      const mission = await planMission(goal.trim());
+      setSelectedMissionId(mission.id);
+      setGoal("");
+      await onRefresh();
+    } catch (planError) {
+      setActionError(planError instanceof Error ? planError.message : "Could not plan this mission.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleExecution = async (mission: Mission) => {
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await executeMission(mission.id);
+      await onRefresh(true);
+    } catch (executionError) {
+      setActionError(executionError instanceof Error ? executionError.message : "Could not start execution.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancel = async (mission: Mission) => {
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await cancelMission(mission.id);
+      await onRefresh(true);
+    } catch (cancelError) {
+      setActionError(cancelError instanceof Error ? cancelError.message : "Could not cancel this mission.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const agentNames = new Map(agents.map((agent) => [agent.id, agent.name]));
   return (
     <>
-      <PageHeading eyebrow="WORKFLOW ORCHESTRATION" title={<>Mission <span className="text-gradient">control.</span></>} subtitle="Shape a goal into a coordinated workflow. Execution is not enabled in this foundation." action={<button className="button button-primary" disabled><Plus size={16} /> New mission</button>} />
+      <PageHeading
+        eyebrow="WORKFLOW ORCHESTRATION"
+        title={<>Mission <span className="text-gradient">control.</span></>}
+        subtitle="Nexus classifies your goal, builds a dependency-aware plan, and runs selected specialist profiles."
+        action={<span className={`connection-pill ${providerStatus !== "configured" ? "provider-unavailable" : ""}`}><span />{providerStatus === "configured" ? "Model provider configured" : "AI provider not configured"}</span>}
+      />
+      {error && <div className="mission-alert" role="alert"><AlertCircle size={16} />{error}</div>}
+      {actionError && <div className="mission-alert" role="alert"><AlertCircle size={16} />{actionError}</div>}
       <section className="mission-workspace panel">
-        <div className="mission-workspace-head"><div className="mission-step"><span>01</span> MISSION BRIEF</div><span className="draft-label">WORKSPACE PREVIEW</span></div>
+        <div className="mission-workspace-head"><div className="mission-step"><span>01</span> MISSION BRIEF</div><span className="draft-label">NEXUS PLANNER</span></div>
         <h2>What would you like to accomplish?</h2>
-        <p>Mission planning and agent orchestration are not connected yet. No prompt will be sent or processed.</p>
-        <textarea disabled placeholder="Describe an outcome, a challenge, or a complex task…" aria-label="Mission brief" />
-        <div className="mission-form-foot"><span><ShieldCheck size={14} /> Your input stays in this browser.</span><button className="button button-primary" disabled>Execution unavailable <ArrowRight size={15} /></button></div>
+        <p>Planning uses local intent rules. Without a configured provider, execution returns clearly labelled deterministic scaffolds, not AI-generated deliverables.</p>
+        <form onSubmit={handlePlan}>
+          <textarea
+            value={goal}
+            onChange={(event) => setGoal(event.target.value)}
+            minLength={8}
+            maxLength={4000}
+            required
+            placeholder="Describe a learning goal, coding task, research request, or other outcome…"
+            aria-label="Mission goal"
+          />
+          <div className="mission-form-foot">
+            <span><ShieldCheck size={14} /> Goal is sent to your local NEXORA backend.</span>
+            <button className="button button-primary" type="submit" disabled={submitting || goal.trim().length < 8}>
+              {submitting ? <LoaderCircle size={15} className="spin-icon" /> : <Plus size={16} />}
+              {submitting ? "Working…" : "Plan mission"}
+            </button>
+          </div>
+        </form>
       </section>
-      <div className="info-strip"><div className="info-icon"><Cpu size={17} /></div><div><strong>Orchestration layer coming later</strong><p>LangGraph and provider integrations are intentionally not configured in this milestone.</p></div></div>
+
+      <div className="mission-workbench">
+        <section className="panel mission-history">
+          <div className="panel-heading"><div><h3>Mission history</h3><p>{loading ? "Refreshing…" : `${missions.length} planned mission${missions.length === 1 ? "" : "s"}`}</p></div><button className="icon-button" aria-label="Refresh missions" onClick={() => void onRefresh()}><RotateCw size={15} /></button></div>
+          {missions.length ? missions.map((mission) => (
+            <button
+              key={mission.id}
+              className={`mission-history-row ${selectedMission?.id === mission.id ? "mission-history-selected" : ""}`}
+              onClick={() => setSelectedMissionId(mission.id)}
+            >
+              <span className="mission-history-icon"><Radio size={14} /></span>
+              <span className="mission-history-copy"><strong>{mission.goal}</strong><small>{mission.subtasks.length} task{mission.subtasks.length === 1 ? "" : "s"} · {formatDate(mission.created_at)}</small></span>
+              <MissionStatusBadge status={mission.status} />
+            </button>
+          )) : <EmptyState icon={Radio} title={loading ? "Loading missions" : "No missions yet"} detail={loading ? "Fetching mission history from the backend." : "Submit a goal above to generate your first execution plan."} />}
+        </section>
+
+        <div className="mission-details-column">
+          {selectedMission ? (
+            <>
+              <section className="panel mission-detail-panel">
+                <div className="mission-detail-title">
+                  <div><div className="eyebrow">MISSION PLAN · {selectedMission.intent.complexity.toUpperCase()} COMPLEXITY</div><h2>{selectedMission.goal}</h2></div>
+                  <MissionStatusBadge status={selectedMission.status} />
+                </div>
+                <div className="mission-intent"><span>Category</span><strong>{selectedMission.intent.category.replace("_", " ")}</strong><span>Requirements</span><strong>{selectedMission.requirements.join(" · ")}</strong></div>
+                <div className="selected-agent-list">
+                  <div className="subsection-title">Selected specialists <span>{selectedMission.selected_agents.length}</span></div>
+                  <div className="selected-agent-chips">{selectedMission.selected_agents.map((id) => {
+                    const agent = agents.find((item) => item.id === id);
+                    return <span className="selected-agent-chip" key={id}>{agent ? <AgentAvatar agent={agent} /> : null}<strong>{agentNames.get(id) ?? id}</strong></span>;
+                  })}</div>
+                </div>
+                <div className="subtask-section">
+                  <div className="subsection-title">Execution plan <span>{selectedMission.subtasks.filter((task) => task.status === "completed").length}/{selectedMission.subtasks.length} complete</span></div>
+                  {selectedMission.subtasks.length > 0 && (
+                    <div className="mission-progress" role="progressbar" aria-valuenow={selectedMission.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Mission progress">
+                      <span style={{ width: `${selectedMission.progress}%` }} />
+                    </div>
+                  )}
+                  <div className="subtask-list">
+                    {selectedMission.subtasks.map((task, index) => (
+                      <div className="subtask-row" key={task.id}>
+                        <div className={`subtask-step subtask-${task.status}`}>{task.status === "completed" ? <CheckCircle2 size={15} /> : task.status === "running" ? <LoaderCircle size={15} className="spin-icon" /> : <span>{String(index + 1).padStart(2, "0")}</span>}</div>
+                        <div className="subtask-copy"><strong>{task.title}</strong><p>{task.description}</p><small>Assigned to {agentNames.get(task.agent_id) ?? task.agent_id}{task.dependencies.length ? ` · Depends on ${task.dependencies.join(", ")}` : " · No dependencies"}</small>
+                          {task.result && <div className={`task-result task-result-${task.result.execution_mode}`}><span>{task.result.execution_mode === "deterministic" ? "DETERMINISTIC SCAFFOLD — NOT AI-GENERATED" : "MODEL PROVIDER RESULT"}</span><p>{task.result.content}</p></div>}
+                          {task.error && <div className="task-error"><AlertCircle size={13} />{task.error}</div>}
+                        </div>
+                        <span className={`subtask-status subtask-status-${task.status}`}>{task.status.replace("_", " ")}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                {selectedMission.result && (
+                  <div className="mission-result-summary">
+                    <strong>{selectedMission.result.execution_mode === "deterministic" ? "Execution finished · deterministic scaffolding only" : "Mission execution completed"}</strong>
+                    <p>{selectedMission.result.summary}</p>
+                    <span>Provider status: {selectedMission.result.provider_status.replace(/_/g, " ")}</span>
+                  </div>
+                )}
+                {selectedMission.errors.map((missionIssue) => <div className="task-error" key={missionIssue}><AlertCircle size={13} />{missionIssue}</div>)}
+                <div className="mission-action-row">
+                  {selectedMission.status === "pending" && <button className="button button-primary" onClick={() => void handleExecution(selectedMission)} disabled={submitting}><Play size={14} /> Execute plan</button>}
+                  {selectedMission.status === "executing" && <button className="button button-danger" onClick={() => void handleCancel(selectedMission)} disabled={submitting}><Square size={13} /> Cancel mission</button>}
+                  {selectedMission.status === "failed" && <span className="mission-action-note">This plan failed. Create a new mission to retry.</span>}
+                  {selectedMission.status === "cancelled" && <span className="mission-action-note">Mission cancelled. No pending tasks will continue.</span>}
+                </div>
+              </section>
+              <section className="panel mission-activity-panel">
+                <div className="panel-heading"><div><h3>Agent activity</h3><p>Messages exchanged through the shared execution service</p></div><span className="feed-filter">{messages.length} events</span></div>
+                {messagesError ? <div className="mission-inline-error">{messagesError}</div> : messages.length ? (
+                  <div className="mission-message-list">
+                    {messages.slice(-8).reverse().map((message) => <MissionMessageRow key={message.id} message={message} agentNames={agentNames} />)}
+                  </div>
+                ) : <EmptyState icon={MessageCircle} title="No agent activity yet" detail="Assignments and results appear when you execute a mission." compact />}
+              </section>
+            </>
+          ) : (
+            <section className="panel mission-no-selection"><EmptyState icon={Radio} title="No plan selected" detail="Plan a goal to inspect the selected agents, dependency graph, and execution activity." /></section>
+          )}
+        </div>
+      </div>
+      <div className="info-strip"><div className="info-icon"><Cpu size={17} /></div><div><strong>One shared execution service</strong><p>Agent profiles do not communicate independently. Nexus assigns tasks to one bounded backend executor and records each message.</p></div></div>
     </>
   );
+}
+
+function MissionStatusBadge({ status }: { status: Mission["status"] }) {
+  return <span className={`mission-status-badge mission-status-${status}`}><span />{status.replace("_", " ")}</span>;
+}
+
+function MissionMessageRow({
+  message,
+  agentNames,
+}: {
+  message: MissionMessage;
+  agentNames: Map<string, string>;
+}) {
+  return (
+    <div className="mission-message-row">
+      <span className="message-type-icon"><MessageCircle size={13} /></span>
+      <div><strong>{agentNames.get(message.sender_agent) ?? "Nexus"} <span>→</span> {agentNames.get(message.recipient_agent) ?? "Nexus"}</strong><small>{message.message_type.replace(/_/g, " ")} · {formatDate(message.timestamp)}</small><p>{message.content}</p></div>
+    </div>
+  );
+}
+
+function formatDate(value: string): string {
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(value));
 }
 
 function AgentMessenger({ agents }: { agents: AgentProfile[] }) {
