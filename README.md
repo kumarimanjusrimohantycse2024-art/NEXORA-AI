@@ -214,7 +214,7 @@ must never be added to `VITE_*` variables or frontend source.
 | `NEXORA_MAX_REQUEST_BODY_BYTES` | Maximum API write body size, enforced for both declared and streamed bodies. |
 | `NEXORA_DATABASE_POOL_SIZE` | PostgreSQL connection pool size. |
 | `NEXORA_DATABASE_MAX_OVERFLOW` | Maximum overflow connections beyond the pool. |
-| `NEXORA_BACKEND_ORIGIN` | Cloudflare Pages Function runtime origin for the FastAPI service; keep this server-side, not in a `VITE_*` variable. |
+| `NEXORA_BACKEND_ORIGIN` | Cloudflare Worker or Pages Function runtime origin for the FastAPI service; keep this server-side, not in a `VITE_*` variable. |
 | `VITE_API_BASE_URL` | Frontend API base URL; this is public configuration, never a secret. |
 
 To make a manual live Gemini connectivity request, run
@@ -240,8 +240,16 @@ Cloudflare Worker to serve Vite assets and run the Worker handler first for
 browser session stays same-origin. `frontend/functions/api/[[path]].ts` keeps
 the equivalent proxy available if the frontend is later hosted on Pages.
 
-To deploy the existing Worker from `frontend`, build with `npm ci` and
-`npm run build`, then deploy `npx wrangler deploy`. Configure
+The [Deploy Cloudflare Worker workflow](.github/workflows/deploy-worker.yml)
+runs on relevant pushes to `main`. It installs dependencies, builds and
+type-checks the frontend and Worker, then deploys with Cloudflare's official
+Wrangler action. Repository **Settings → Secrets and variables → Actions**
+must contain `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Scope the token
+to the account and Workers deployment permissions only. The workflow fails
+clearly rather than reporting a deployment when either secret is missing.
+
+For a manual deployment, from `frontend`, run `npm ci`, `npm run build`, and
+`npx wrangler deploy`. Configure
 `NEXORA_BACKEND_ORIGIN` in Cloudflare Workers **Settings → Variables and
 Secrets** as the HTTPS origin of the Render service. Do not define it as a
 `VITE_*` build variable. Set the backend's `NEXORA_CORS_ORIGINS` to the exact
