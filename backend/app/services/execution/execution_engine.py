@@ -65,21 +65,42 @@ class ExecutionEngine:
         if latest is None or latest.status != "executing":
             return
         failed_tasks = [task for task in latest.subtasks if task.status == "failed"]
-        if failed_tasks:
-            self._store.fail(
-                mission_id,
-                f"{len(failed_tasks)} subtask(s) failed; dependent work was not completed.",
-            )
-            return
-
         results = [
             task.result
             for task in latest.subtasks
             if task.status == "completed" and task.result is not None
         ]
-        result = self._synthesizer.synthesize(
+        if not results:
+            self._store.fail(
+                mission_id,
+                "No specialist model task completed; no final response was synthesized.",
+            )
+            return
+        result = await self._synthesizer.synthesize(
+            latest,
             results,
-            provider_configured=self._providers.provider_status == "configured",
+            failed_tasks=failed_tasks,
+        )
+        if failed_tasks:
+            self._store.add_message(
+                mission_id,
+                sender_agent="nexus",
+                recipient_agent="nexus",
+                message_type="synthesis",
+                content=result.summary,
+            )
+            self._store.fail(
+                mission_id,
+                f"{len(failed_tasks)} subtask(s) failed; partial results are shown.",
+                result=result,
+            )
+            return
+        self._store.add_message(
+            mission_id,
+            sender_agent="nexus",
+            recipient_agent="nexus",
+            message_type="synthesis",
+            content=result.summary,
         )
         self._store.complete(mission_id, result)
 
@@ -132,13 +153,35 @@ class ExecutionEngine:
                     raise RuntimeError("invalid_dependency_graph")
                 break
 
+            results_by_task = {task.id: task.result for task in latest.subtasks}
             await asyncio.gather(
-                *(self._execute_subtask(mission_id, tasks[task.id]) for task in ready)
+                *(
+                    self._execute_subtask(
+                        mission_id,
+                        tasks[task.id],
+                        [
+                            results_by_task[dependency_id]
+                            for dependency_id in tasks[task.id].dependencies
+                            if results_by_task.get(dependency_id) is not None
+                        ],
+                    )
+                    for task in ready
+                )
             )
             pending.difference_update(task.id for task in ready)
 
-    async def _execute_subtask(self, mission_id: str, subtask: PlannedSubtask) -> None:
-        self._store.update_subtask(mission_id, subtask.id, status="running")
+    async def _execute_subtask(
+        self,
+        mission_id: str,
+        subtask: PlannedSubtask,
+        upstream_results,
+    ) -> None:
+        started = self._store.update_subtask(mission_id, subtask.id, status="running")
+        if started is None or next(
+            (task.status for task in started.subtasks if task.id == subtask.id),
+            None,
+        ) != "running":
+            return
         self._store.add_message(
             mission_id,
             sender_agent="nexus",
@@ -158,7 +201,7 @@ class ExecutionEngine:
                 mission = self._store.get(mission_id)
                 if mission is None or mission.status != "executing":
                     return
-                result = await self._executor.execute(mission, subtask)
+                result = await self._executor.execute(mission, subtask, upstream_results)
         except asyncio.CancelledError:
             raise
         except Exception as error:

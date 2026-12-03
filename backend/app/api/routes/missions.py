@@ -13,8 +13,8 @@ router = APIRouter(prefix="/missions", tags=["missions"])
 
 
 @router.post("/plan", response_model=Mission, status_code=status.HTTP_201_CREATED)
-def plan_mission(request: MissionPlanRequest) -> Mission:
-    return nexus.plan(request.goal)
+async def plan_mission(request: MissionPlanRequest) -> Mission:
+    return await nexus.plan(request.goal)
 
 
 @router.get("", response_model=MissionListResponse)

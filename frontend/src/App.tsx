@@ -44,18 +44,26 @@ import {
 } from "lucide-react";
 import {
   cancelMission,
+  createConversation,
   executeMission,
   fetchAgents,
+  fetchConversationMessages,
+  fetchConversations,
   fetchMissions,
   fetchMissionMessages,
   fetchOrchestratorStatus,
+  fetchUsageSummary,
   planMission,
+  sendConversationMessage,
 } from "./lib/api";
 import type { AgentIcon, AgentProfile } from "./types/agent";
 import type {
   Mission,
   MissionMessage,
   OrchestratorStatus,
+  Conversation,
+  ConversationMessage,
+  UsageSummary,
 } from "./types/mission";
 
 type Screen =
@@ -109,6 +117,7 @@ function App() {
   const [loadingMissions, setLoadingMissions] = useState(true);
   const [missionError, setMissionError] = useState<string | null>(null);
   const [orchestratorStatus, setOrchestratorStatus] = useState<OrchestratorStatus | null>(null);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
 
   const loadAgents = useCallback(async (signal?: AbortSignal) => {
     setLoadingAgents(true);
@@ -140,6 +149,7 @@ function App() {
       const result = await fetchMissions();
       setMissions(result.missions);
       setMissionError(null);
+      void fetchUsageSummary().then(setUsageSummary).catch(() => setUsageSummary(null));
     } catch (error) {
       setMissionError(error instanceof Error ? error.message : "Unable to load missions.");
     } finally {
@@ -148,11 +158,19 @@ function App() {
   }, []);
 
   useEffect(() => {
-    void refreshMissions();
     void fetchOrchestratorStatus()
       .then(setOrchestratorStatus)
       .catch(() => setOrchestratorStatus(null));
-  }, [refreshMissions]);
+    void fetchUsageSummary()
+      .then(setUsageSummary)
+      .catch(() => setUsageSummary(null));
+  }, []);
+
+  useEffect(() => {
+    if (activeScreen === "Dashboard" || activeScreen === "Mission Control") {
+      void refreshMissions();
+    }
+  }, [activeScreen, refreshMissions]);
 
   useEffect(() => {
     if (!missions.some((mission) => mission.status === "executing")) return;
@@ -230,7 +248,7 @@ function App() {
               transition={{ duration: 0.2 }}
             >
               {activeScreen === "Dashboard" && (
-                <Dashboard agents={agents} loading={loadingAgents} missions={missions} loadingMissions={loadingMissions} onNavigate={navigate} />
+                <Dashboard agents={agents} loading={loadingAgents} missions={missions} loadingMissions={loadingMissions} providerStatus={orchestratorStatus?.provider_status ?? "provider_not_configured"} onNavigate={navigate} />
               )}
               {activeScreen === "Agent Universe" && (
                 <AgentUniverse agents={agents} loading={loadingAgents} />
@@ -242,14 +260,15 @@ function App() {
                   loading={loadingMissions}
                   error={missionError}
                   providerStatus={orchestratorStatus?.provider_status ?? "provider_not_configured"}
+                  providerMessage={orchestratorStatus?.provider_message ?? "Checking provider configuration."}
                   onRefresh={refreshMissions}
                 />
               )}
-              {activeScreen === "Agent Messenger" && <AgentMessenger agents={agents} />}
+              {activeScreen === "Agent Messenger" && <AgentMessenger agents={agents} providerStatus={orchestratorStatus?.provider_status ?? "provider_not_configured"} />}
               {activeScreen === "Creative Studio" && <CreativeStudio />}
               {activeScreen === "Knowledge Vault" && <KnowledgeVault />}
               {activeScreen === "Settings" && (
-                <SettingsScreen apiError={apiError} apiLoading={loadingAgents} onRetry={() => void loadAgents()} />
+                <SettingsScreen apiError={apiError} apiLoading={loadingAgents} status={orchestratorStatus} usage={usageSummary} onRetry={() => void loadAgents()} />
               )}
             </motion.div>
           </AnimatePresence>
@@ -274,7 +293,7 @@ function Sidebar({
   activeScreen: Screen;
   onNavigate: (screen: Screen) => void;
   agentCount: number;
-  providerStatus: "configured" | "provider_not_configured";
+  providerStatus: OrchestratorStatus["provider_status"];
   mobileOpen: boolean;
   onClose: () => void;
 }) {
@@ -310,10 +329,10 @@ function Sidebar({
         <div className="credits-card">
           <div className="credits-head"><span className="credits-icon"><Cpu size={15} /></span><span>Foundation status</span></div>
           <div className="credits-value">Preview <small>build</small></div>
-          <div className="credits-note">AI provider <span>{providerStatus === "configured" ? "Connected" : "Not configured"}</span></div>
+          <div className="credits-note">AI provider <span>{providerStatus === "configured" ? "Configured" : "Not configured"}</span></div>
         </div>
         <div className="help-link"><CircleHelp size={16} /> Foundation preview</div>
-        <div className="sidebar-version"><span className="version-pill">BETA</span> v0.1.0 <span className="version-spacer" /> Foundation build</div>
+        <div className="sidebar-version"><span className="version-pill">BETA</span> v0.2.0 <span className="version-spacer" /> AI foundation</div>
       </div>
     </aside>
   );
@@ -343,12 +362,14 @@ function Dashboard({
   loading,
   missions,
   loadingMissions,
+  providerStatus,
   onNavigate,
 }: {
   agents: AgentProfile[];
   loading: boolean;
   missions: Mission[];
   loadingMissions: boolean;
+  providerStatus: OrchestratorStatus["provider_status"];
   onNavigate: (screen: Screen) => void;
 }) {
   return (
@@ -378,7 +399,7 @@ function Dashboard({
           <div className="orbit-node node-left"><Activity size={14} /></div>
           <div className="orbit-caption">NEXUS <span>·</span> CORE</div>
         </div>
-        <div className="hero-foot"><span>Agent profiles, ready to explore</span><span>AI providers <strong>not connected</strong></span></div>
+        <div className="hero-foot"><span>Persistent missions and conversations</span><span>Model provider <strong>{providerStatus === "configured" ? "configured" : "not configured"}</strong></span></div>
       </section>
 
       <div className="stats-grid">
@@ -446,9 +467,9 @@ function AgentUniverse({ agents, loading }: { agents: AgentProfile[]; loading: b
   );
   return (
     <>
-      <PageHeading eyebrow="THE COLLECTIVE" title={<>Agent <span className="text-gradient">universe.</span></>} subtitle="A roster of specialized profiles, designed to work together when orchestration is enabled." action={<span className="count-chip"><span className="status-dot" /> {loading ? "…" : `${agents.length} profiles`}</span>} />
-      <div className="universe-banner"><div className="universe-banner-icon"><Network size={20} /></div><div><strong>Meet your intelligence layer</strong><p>These are configurable profiles, not active AI models. Connect an orchestration layer to put them to work.</p></div><div className="banner-orbit"><div /><div /><div /></div></div>
-      <div className="section-toolbar"><div><h2>All profiles <span>{loading ? "…" : agents.length.toString().padStart(2, "0")}</span></h2><p>Specialists configured for future workflows</p></div><label className="search-field"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search profiles..." aria-label="Search profiles" /></label></div>
+      <PageHeading eyebrow="THE COLLECTIVE" title={<>Agent <span className="text-gradient">universe.</span></>} subtitle="Role-specific profiles routed through Nexus and the configured backend model provider." action={<span className="count-chip"><span className="status-dot" /> {loading ? "…" : `${agents.length} profiles`}</span>} />
+      <div className="universe-banner"><div className="universe-banner-icon"><Network size={20} /></div><div><strong>Meet your intelligence layer</strong><p>Specialist roles share one bounded backend execution service; they are not independent processes or separate models.</p></div><div className="banner-orbit"><div /><div /><div /></div></div>
+      <div className="section-toolbar"><div><h2>All profiles <span>{loading ? "…" : agents.length.toString().padStart(2, "0")}</span></h2><p>Specialists routed by mission capability</p></div><label className="search-field"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search profiles..." aria-label="Search profiles" /></label></div>
       {loading ? <LoadingLine label="Loading configured profiles…" /> : filteredAgents.length ? (
         <div className="agent-grid">
           {filteredAgents.map((agent, index) => <AgentCard key={agent.id} agent={agent} index={index} />)}
@@ -469,7 +490,7 @@ function AgentCard({ agent, index }: { agent: AgentProfile; index: number }) {
       <div className="agent-card-top"><AgentAvatar agent={agent} large /><span className="configured-badge"><span /> Configured</span></div>
       <h3>{agent.name}</h3><div className="agent-role">{agent.role}</div><p>{agent.description}</p>
       <div className="capability-list">{agent.capabilities.map((capability) => <span key={capability}>{capability}</span>)}</div>
-      <div className="agent-card-foot"><span><Icon size={13} /> Profile only</span><ArrowUpRight size={15} /></div>
+      <div className="agent-card-foot"><span><Icon size={13} /> Shared execution</span><ArrowUpRight size={15} /></div>
     </motion.article>
   );
 }
@@ -485,13 +506,15 @@ function MissionControl({
   loading,
   error,
   providerStatus,
+  providerMessage,
   onRefresh,
 }: {
   agents: AgentProfile[];
   missions: Mission[];
   loading: boolean;
   error: string | null;
-  providerStatus: "configured" | "provider_not_configured";
+  providerStatus: OrchestratorStatus["provider_status"];
+  providerMessage: string;
   onRefresh: (silent?: boolean) => Promise<void>;
 }) {
   const [goal, setGoal] = useState("");
@@ -579,15 +602,15 @@ function MissionControl({
       <PageHeading
         eyebrow="WORKFLOW ORCHESTRATION"
         title={<>Mission <span className="text-gradient">control.</span></>}
-        subtitle="Nexus classifies your goal, builds a dependency-aware plan, and runs selected specialist profiles."
-        action={<span className={`connection-pill ${providerStatus !== "configured" ? "provider-unavailable" : ""}`}><span />{providerStatus === "configured" ? "Model provider configured" : "AI provider not configured"}</span>}
+        subtitle="Nexus creates a bounded plan, delegates model-backed specialist work, and synthesizes the returned results."
+        action={<span className={`connection-pill ${providerStatus !== "configured" ? "provider-unavailable" : ""}`}><span />{providerStatus === "configured" ? "Model provider configured" : "AI provider unavailable"}</span>}
       />
       {error && <div className="mission-alert" role="alert"><AlertCircle size={16} />{error}</div>}
       {actionError && <div className="mission-alert" role="alert"><AlertCircle size={16} />{actionError}</div>}
       <section className="mission-workspace panel">
         <div className="mission-workspace-head"><div className="mission-step"><span>01</span> MISSION BRIEF</div><span className="draft-label">NEXUS PLANNER</span></div>
         <h2>What would you like to accomplish?</h2>
-        <p>Planning uses local intent rules. Without a configured provider, execution returns clearly labelled deterministic scaffolds, not AI-generated deliverables.</p>
+        <p>{providerMessage} Rule-based planning remains available, but mission execution requires a working model provider and will not substitute fabricated results.</p>
         <form onSubmit={handlePlan}>
           <textarea
             value={goal}
@@ -632,7 +655,7 @@ function MissionControl({
                   <div><div className="eyebrow">MISSION PLAN · {selectedMission.intent.complexity.toUpperCase()} COMPLEXITY</div><h2>{selectedMission.goal}</h2></div>
                   <MissionStatusBadge status={selectedMission.status} />
                 </div>
-                <div className="mission-intent"><span>Category</span><strong>{selectedMission.intent.category.replace("_", " ")}</strong><span>Requirements</span><strong>{selectedMission.requirements.join(" · ")}</strong></div>
+                <div className="mission-intent"><span>Category</span><strong>{selectedMission.intent.category.replace("_", " ")}</strong><span>Planning</span><strong>{selectedMission.planning_mode === "provider" ? "Model-classified" : "Local rules · provider unavailable"}</strong><span>Requirements</span><strong>{selectedMission.requirements.join(" · ")}</strong></div>
                 <div className="selected-agent-list">
                   <div className="subsection-title">Selected specialists <span>{selectedMission.selected_agents.length}</span></div>
                   <div className="selected-agent-chips">{selectedMission.selected_agents.map((id) => {
@@ -652,7 +675,7 @@ function MissionControl({
                       <div className="subtask-row" key={task.id}>
                         <div className={`subtask-step subtask-${task.status}`}>{task.status === "completed" ? <CheckCircle2 size={15} /> : task.status === "running" ? <LoaderCircle size={15} className="spin-icon" /> : <span>{String(index + 1).padStart(2, "0")}</span>}</div>
                         <div className="subtask-copy"><strong>{task.title}</strong><p>{task.description}</p><small>Assigned to {agentNames.get(task.agent_id) ?? task.agent_id}{task.dependencies.length ? ` · Depends on ${task.dependencies.join(", ")}` : " · No dependencies"}</small>
-                          {task.result && <div className={`task-result task-result-${task.result.execution_mode}`}><span>{task.result.execution_mode === "deterministic" ? "DETERMINISTIC SCAFFOLD — NOT AI-GENERATED" : "MODEL PROVIDER RESULT"}</span><p>{task.result.content}</p></div>}
+                          {task.result && <div className="task-result task-result-provider"><span>MODEL-GENERATED · NOT INDEPENDENTLY VERIFIED</span><p>{task.result.content}</p>{task.result.assumptions.length > 0 && <small>Assumptions: {task.result.assumptions.join(" · ")}</small>}{task.result.caveats.length > 0 && <small>Caveats: {task.result.caveats.join(" · ")}</small>}</div>}
                           {task.error && <div className="task-error"><AlertCircle size={13} />{task.error}</div>}
                         </div>
                         <span className={`subtask-status subtask-status-${task.status}`}>{task.status.replace("_", " ")}</span>
@@ -662,7 +685,7 @@ function MissionControl({
                 </div>
                 {selectedMission.result && (
                   <div className="mission-result-summary">
-                    <strong>{selectedMission.result.execution_mode === "deterministic" ? "Execution finished · deterministic scaffolding only" : "Mission execution completed"}</strong>
+                    <strong>{selectedMission.status === "failed" ? "Partial results · mission failed" : "Mission response · model-generated"}</strong>
                     <p>{selectedMission.result.summary}</p>
                     <span>Provider status: {selectedMission.result.provider_status.replace(/_/g, " ")}</span>
                   </div>
@@ -717,20 +740,146 @@ function formatDate(value: string): string {
   return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(value));
 }
 
-function AgentMessenger({ agents }: { agents: AgentProfile[] }) {
-  const [selected, setSelected] = useState<string | null>(null);
-  const currentAgent = agents.find((agent) => agent.id === selected) ?? agents[0];
+function AgentMessenger({
+  agents,
+  providerStatus,
+}: {
+  agents: AgentProfile[];
+  providerStatus: OrchestratorStatus["provider_status"];
+}) {
+  const [selectedAgentId, setSelectedAgentId] = useState("nexus");
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [loadingConversations, setLoadingConversations] = useState(true);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const currentAgent = agents.find((agent) => agent.id === selectedAgentId);
+  const activeConversation = conversations.find((item) => item.id === conversationId);
+  const hasPendingMessage = messages.some((message) => message.status === "pending");
+
+  const loadConversations = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const response = await fetchConversations(signal);
+      setConversations(response.conversations);
+      setConversationId((current) =>
+        current && response.conversations.some((item) => item.id === current)
+          ? current
+          : response.conversations[0]?.id ?? null,
+      );
+      setError(null);
+    } catch (loadError) {
+      if (loadError instanceof DOMException && loadError.name === "AbortError") return;
+      setError(loadError instanceof Error ? loadError.message : "Unable to load conversations.");
+    } finally {
+      if (!signal?.aborted) setLoadingConversations(false);
+    }
+  }, []);
+
+  const loadMessages = useCallback(async (signal?: AbortSignal) => {
+    if (!conversationId) {
+      setMessages([]);
+      return;
+    }
+    setLoadingMessages(true);
+    try {
+      const response = await fetchConversationMessages(conversationId, signal);
+      setMessages(response.messages);
+      setError(null);
+    } catch (loadError) {
+      if (loadError instanceof DOMException && loadError.name === "AbortError") return;
+      setError(loadError instanceof Error ? loadError.message : "Unable to load conversation messages.");
+    } finally {
+      if (!signal?.aborted) setLoadingMessages(false);
+    }
+  }, [conversationId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadConversations(controller.signal);
+    return () => controller.abort();
+  }, [loadConversations]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadMessages(controller.signal);
+    if (!hasPendingMessage) return () => controller.abort();
+    const timer = window.setInterval(() => void loadMessages(controller.signal), 1200);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [conversationId, hasPendingMessage, loadMessages]);
+
+  const handleNewConversation = async () => {
+    setError(null);
+    try {
+      const conversation = await createConversation();
+      setConversations((existing) => [conversation, ...existing]);
+      setConversationId(conversation.id);
+      setMessages([]);
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : "Unable to start a conversation.");
+    }
+  };
+
+  const handleSend = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const content = draft.trim();
+    if (!content || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      let activeId = conversationId;
+      if (!activeId) {
+        const conversation = await createConversation();
+        setConversations((existing) => [conversation, ...existing]);
+        setConversationId(conversation.id);
+        activeId = conversation.id;
+      }
+      await sendConversationMessage(activeId, content, selectedAgentId);
+      setDraft("");
+      const [messageResponse, conversationResponse] = await Promise.all([
+        fetchConversationMessages(activeId),
+        fetchConversations(),
+      ]);
+      setMessages(messageResponse.messages);
+      setConversations(conversationResponse.conversations);
+    } catch (sendError) {
+      setError(sendError instanceof Error ? sendError.message : "Unable to send this message.");
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
     <>
-      <PageHeading eyebrow="DIRECT COLLABORATION" title={<>Agent <span className="text-gradient">messenger.</span></>} subtitle="A focused space for future one-to-one agent conversations." />
+      <PageHeading eyebrow="PERSISTENT CONVERSATIONS" title={<>Agent <span className="text-gradient">messenger.</span></>} subtitle="Continue conversations with Nexus or route a turn to a specialist. Responses are generated by your configured backend model provider." />
+      {providerStatus !== "configured" && <div className="mission-alert" role="status"><AlertCircle size={16} />No model provider is configured. Conversations can be stored, but requests will fail explicitly until a provider is configured on the backend.</div>}
+      {error && <div className="mission-alert" role="alert"><AlertCircle size={16} />{error}</div>}
       <div className="messenger-layout">
         <section className="panel messenger-roster"><div className="panel-heading"><div><h3>Profiles</h3><p>{agents.length} configured</p></div><Search size={16} className="muted-icon" /></div>
-          {agents.map((agent) => <button key={agent.id} className={`roster-item ${currentAgent?.id === agent.id ? "roster-selected" : ""}`} onClick={() => setSelected(agent.id)}><AgentAvatar agent={agent} /><span><strong>{agent.name}</strong><small>{agent.role}</small></span></button>)}
+          {agents.map((agent) => <button key={agent.id} className={`roster-item ${selectedAgentId === agent.id ? "roster-selected" : ""}`} onClick={() => setSelectedAgentId(agent.id)}><AgentAvatar agent={agent} /><span><strong>{agent.name}</strong><small>{agent.role}</small></span></button>)}
+          <div className="conversation-list-head"><strong>Conversations</strong><button className="icon-button" onClick={() => void handleNewConversation()} aria-label="Start new conversation"><Plus size={15} /></button></div>
+          {loadingConversations ? <LoadingLine label="Loading conversations…" /> : conversations.map((conversation) => <button key={conversation.id} className={`conversation-list-item ${conversationId === conversation.id ? "roster-selected" : ""}`} onClick={() => setConversationId(conversation.id)}><strong>{conversation.title}</strong><small>{conversation.message_count} messages · {formatDate(conversation.updated_at)}</small></button>)}
+          {!loadingConversations && conversations.length === 0 && <p className="conversation-list-empty">No saved conversations yet.</p>}
         </section>
         <section className="panel conversation-panel">
-          {currentAgent ? <><div className="conversation-head"><AgentAvatar agent={currentAgent} /><div><strong>{currentAgent.name}</strong><span>{currentAgent.role} <i /> Profile only</span></div><Ellipsis size={18} className="muted-icon" aria-hidden="true" /></div>
-          <div className="conversation-empty"><div className="empty-illustration messenger-illustration"><MessageCircle size={25} /><span><Sparkles size={13} /></span></div><h3>Conversation not connected</h3><p>{currentAgent.name} is a configured profile, not a running agent. Messaging will be available when orchestration is connected.</p></div>
-          <div className="composer"><input disabled placeholder="Messaging is not available yet" aria-label="Message composer" /><button className="send-button" disabled aria-label="Send message"><Send size={17} /></button></div></> : <EmptyState icon={MessageCircle} title="Agent profiles unavailable" detail="Connect to the backend to open a profile." />}
+          {currentAgent ? <><div className="conversation-head"><AgentAvatar agent={currentAgent} /><div><strong>{currentAgent.name}</strong><span>{currentAgent.role} <i /> {providerStatus === "configured" ? "Provider configured" : "Provider unavailable"}</span></div><Ellipsis size={18} className="muted-icon" aria-hidden="true" /></div>
+          {activeConversation && <div className="active-conversation-title"><strong>{activeConversation.title}</strong><span>Messages are stored by the backend; this workspace has no authentication or user isolation.</span></div>}
+          <div className="conversation-messages" aria-live="polite">
+            {loadingMessages && messages.length === 0 ? <LoadingLine label="Loading message history…" /> : messages.length ? messages.map((message) => {
+              const respondingAgent = agents.find((agent) => agent.id === message.agent_id);
+              return <article className={`chat-message chat-message-${message.role}`} key={message.id}>
+                <div className="chat-message-head"><strong>{message.role === "user" ? "You" : respondingAgent?.name ?? "Nexus"}</strong><span>{message.status === "pending" ? <><LoaderCircle size={12} className="spin-icon" /> Working</> : message.status.replace("_", " ")}</span></div>
+                <p>{message.content || (message.status === "pending" ? "The mission is running. No response has been generated yet." : "")}</p>
+                <small>{formatDate(message.created_at)}{message.mission_id ? ` · mission ${message.mission_id.slice(0, 8)}` : ""}</small>
+              </article>;
+            }) : <div className="conversation-empty"><div className="empty-illustration messenger-illustration"><MessageCircle size={25} /><span><Sparkles size={13} /></span></div><h3>{activeConversation ? "Start this conversation" : "No conversation selected"}</h3><p>Send a goal to Nexus, or choose a specialist to request a focused response. Results are not presented as verified facts.</p></div>}
+          </div>
+          <form className="composer" onSubmit={handleSend}><textarea value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={8000} placeholder={`Message ${currentAgent.name}…`} aria-label="Message composer" disabled={sending} /><button className="send-button" type="submit" disabled={sending || !draft.trim()} aria-label="Send message">{sending ? <LoaderCircle size={17} className="spin-icon" /> : <Send size={17} />}</button></form></> : <EmptyState icon={MessageCircle} title="Agent profiles unavailable" detail="Connect to the backend to open a profile." />}
         </section>
       </div>
     </>
@@ -766,7 +915,19 @@ function KnowledgeVault() {
   );
 }
 
-function SettingsScreen({ apiError, apiLoading, onRetry }: { apiError: string | null; apiLoading: boolean; onRetry: () => void }) {
+function SettingsScreen({
+  apiError,
+  apiLoading,
+  status,
+  usage,
+  onRetry,
+}: {
+  apiError: string | null;
+  apiLoading: boolean;
+  status: OrchestratorStatus | null;
+  usage: UsageSummary | null;
+  onRetry: () => void;
+}) {
   const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api";
   return (
     <>
@@ -775,8 +936,9 @@ function SettingsScreen({ apiError, apiLoading, onRetry }: { apiError: string | 
         <nav className="panel settings-nav" aria-label="Settings sections"><a className="settings-link settings-link-active" href="#workspace"><Settings size={16} /> Workspace</a><a className="settings-link" href="#connections"><Radio size={16} /> Connections</a><a className="settings-link" href="#about"><LifeBuoy size={16} /> About</a></nav>
         <div className="settings-content">
           <section className="panel settings-section" id="workspace"><div className="settings-section-head"><div><h3>Workspace profile</h3><p>Basic details for this local workspace.</p></div><span className="saved-badge"><Check size={13} /> Local preview</span></div><div className="form-row"><label>Workspace name</label><input value="Personal workspace" readOnly /></div><div className="form-row"><label>Plan</label><input value="Free preview" readOnly /></div></section>
-          <section className="panel settings-section" id="connections"><div className="settings-section-head"><div><h3>API connection</h3><p>Frontend connection to your local NEXORA backend.</p></div><span className={`connection-pill ${apiError ? "connection-offline" : ""}`}><span />{apiLoading ? "Checking" : apiError ? "Disconnected" : "Connected"}</span></div><div className="form-row"><label>API base URL</label><input value={apiUrl} readOnly /><small>Set VITE_API_BASE_URL in frontend/.env.local to change this value.</small></div>{apiError && <button className="button button-secondary retry-button" onClick={onRetry}>Retry API connection <ArrowRight size={14} /></button>}</section>
-          <section className="panel settings-section" id="about"><div className="settings-section-head"><div><h3>About NEXORA AI</h3><p>Foundation build information.</p></div><span className="version-pill">BETA</span></div><div className="about-row"><span>Application version</span><strong>0.1.0</strong></div><div className="about-row"><span>AI provider</span><strong>Not configured</strong></div><div className="about-row"><span>Persistence</span><strong>Not configured</strong></div></section>
+          <section className="panel settings-section" id="connections"><div className="settings-section-head"><div><h3>API connection</h3><p>Frontend connection to your local NEXORA backend.</p></div><span className={`connection-pill ${apiError ? "connection-offline" : ""}`}><span />{apiLoading ? "Checking" : apiError ? "Disconnected" : "Connected"}</span></div><div className="form-row"><label>API base URL</label><input value={apiUrl} readOnly /><small>Set VITE_API_BASE_URL in frontend/.env.local to change this value.</small></div><div className="about-row"><span>Model provider</span><strong>{status?.provider_name ?? "Not configured"}</strong></div><div className="about-row"><span>Selected model</span><strong>{status?.model_name ?? "—"}</strong></div><p className="settings-note">{status?.provider_message ?? "Provider status is unavailable."} Credentials remain server-side.</p>{apiError && <button className="button button-secondary retry-button" onClick={onRetry}>Retry API connection <ArrowRight size={14} /></button>}</section>
+          <section className="panel settings-section"><div className="settings-section-head"><div><h3>Model usage limits</h3><p>Persistent usage estimates and configured per-mission caps.</p></div></div><div className="about-row"><span>Recorded calls</span><strong>{usage?.total_calls ?? "—"}</strong></div><div className="about-row"><span>Completed / failed</span><strong>{usage ? `${usage.completed_calls} / ${usage.failed_calls}` : "—"}</strong></div><div className="about-row"><span>Input / output tokens</span><strong>{usage ? `${usage.input_tokens.toLocaleString()} / ${usage.output_tokens.toLocaleString()}` : "—"}</strong></div><div className="about-row"><span>Calls per mission</span><strong>{status?.max_model_calls_per_mission ?? "—"}</strong></div><div className="about-row"><span>Token budget per mission</span><strong>{status?.max_model_tokens_per_mission.toLocaleString() ?? "—"}</strong></div><div className="about-row"><span>Mission timeout</span><strong>{status?.mission_timeout_seconds ?? "—"} sec</strong></div><p className="settings-note">Usage is an aggregate for this installation, not an authenticated user account. Provider token counts are used when returned; otherwise estimates are recorded.</p></section>
+          <section className="panel settings-section" id="about"><div className="settings-section-head"><div><h3>About NEXORA AI</h3><p>Persistent multi-agent application foundation.</p></div><span className="version-pill">BETA</span></div><div className="about-row"><span>Application version</span><strong>0.2.0</strong></div><div className="about-row"><span>Persistence</span><strong>SQLAlchemy · SQLite default</strong></div><div className="about-row"><span>Authentication / ownership</span><strong>Not implemented</strong></div></section>
         </div>
       </div>
     </>

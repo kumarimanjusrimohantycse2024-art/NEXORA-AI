@@ -11,7 +11,6 @@ _CAPABILITY_MATCHES = {
     "analytics": ("analytics", "reporting", "insight discovery"),
     "security": ("security", "quality", "risk assessment"),
     "clarification": ("communication", "summarization"),
-    "clarification": "echo",
 }
 
 

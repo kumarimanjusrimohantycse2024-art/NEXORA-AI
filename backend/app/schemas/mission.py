@@ -21,6 +21,8 @@ MessageType = Literal[
     "agent_question",
     "result_sharing",
     "error_report",
+    "mission_planned",
+    "synthesis",
 ]
 ExecutionMode = Literal["not_started", "deterministic", "provider"]
 
@@ -35,6 +37,9 @@ class AgentTaskResult(BaseModel):
     agent_id: str
     execution_mode: Literal["deterministic", "provider"]
     content: str
+    assumptions: list[str] = Field(default_factory=list)
+    caveats: list[str] = Field(default_factory=list)
+    unsupported_claims: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -54,6 +59,9 @@ class MissionResult(BaseModel):
     provider_status: Literal["configured", "provider_not_configured"]
     summary: str
     task_results: list[AgentTaskResult] = Field(default_factory=list)
+    completed_work: list[str] = Field(default_factory=list)
+    partial_work: list[str] = Field(default_factory=list)
+    unresolved_issues: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -65,6 +73,7 @@ class MissionDependency(BaseModel):
 class Mission(BaseModel):
     id: str
     goal: str
+    conversation_id: str | None = None
     status: MissionStatus
     created_at: datetime
     updated_at: datetime
@@ -75,6 +84,7 @@ class Mission(BaseModel):
     dependencies: list[MissionDependency] = Field(default_factory=list)
     progress: float = Field(default=0, ge=0, le=100)
     execution_mode: ExecutionMode = "not_started"
+    planning_mode: Literal["rules", "provider"] = "rules"
     result: MissionResult | None = None
     errors: list[str] = Field(default_factory=list)
 

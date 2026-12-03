@@ -1,9 +1,14 @@
 import type { AgentListResponse } from "../types/agent";
 import type {
+  Conversation,
+  ConversationListResponse,
+  ConversationMessagesResponse,
+  ConversationTurnResponse,
   Mission,
   MissionListResponse,
   MissionMessagesResponse,
   OrchestratorStatus,
+  UsageSummary,
 } from "../types/mission";
 
 const API_BASE_URL =
@@ -91,4 +96,48 @@ export function fetchOrchestratorStatus(
   signal?: AbortSignal,
 ): Promise<OrchestratorStatus> {
   return requestJson<OrchestratorStatus>("/orchestrator/status", { signal });
+}
+
+export function fetchUsageSummary(signal?: AbortSignal): Promise<UsageSummary> {
+  return requestJson<UsageSummary>("/usage", { signal });
+}
+
+export function fetchConversations(signal?: AbortSignal): Promise<ConversationListResponse> {
+  return requestJson<ConversationListResponse>("/conversations", { signal });
+}
+
+export function createConversation(title?: string): Promise<Conversation> {
+  return requestJson<Conversation>("/conversations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(title ? { title } : {}),
+  });
+}
+
+export function fetchConversationMessages(
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<ConversationMessagesResponse> {
+  return requestJson<ConversationMessagesResponse>(
+    `/conversations/${encodeURIComponent(conversationId)}/messages`,
+    { signal },
+  );
+}
+
+export function sendConversationMessage(
+  conversationId: string,
+  content: string,
+  requestedAgentId: string,
+): Promise<ConversationTurnResponse> {
+  return requestJson<ConversationTurnResponse>(
+    `/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content,
+        requested_agent_id: requestedAgentId === "nexus" ? null : requestedAgentId,
+      }),
+    },
+  );
 }
