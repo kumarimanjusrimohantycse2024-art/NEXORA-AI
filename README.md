@@ -4,12 +4,14 @@ One Intelligence. Many Minds. Infinite Possibilities.
 
 **Live Frontend:** [nexora-ai.kumarimanjusrimohantycse2024.workers.dev](https://nexora-ai.kumarimanjusrimohantycse2024.workers.dev)
 
-**Backend/API:** Not connected yet. Signup currently fails because the deployed
-Worker serves static assets but does not yet route `/api/*` to FastAPI.
+- **Backend API:** [nexora-ai-api-x2sa.onrender.com](https://nexora-ai-api-x2sa.onrender.com)
+- **API Health:** [/api/health](https://nexora-ai-api-x2sa.onrender.com/api/health)
+- **Production API docs:** Disabled.
 
 **GitHub Repository:** [kumarimanjusrimohantycse2024-art/NEXORA-AI](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI)
 
 [![CI](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI/actions/workflows/ci.yml)
+[![Cloudflare deployment](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI/actions/workflows/deploy-worker.yml/badge.svg?branch=main)](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI/actions/workflows/deploy-worker.yml)
 [![GitHub stars](https://img.shields.io/github/stars/kumarimanjusrimohantycse2024-art/NEXORA-AI)](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI/stargazers)
 
 NEXORA AI is a local-first AI workspace built around Nexus, a central
@@ -21,12 +23,22 @@ missions, conversations, messages, and usage.
 
 ## Current availability
 
-The frontend is publicly available, but the complete application is **not
-deployed**: the Worker now routes `/api/*` requests through its API proxy, but
-the FastAPI backend origin is not configured. A live probe confirmed
-`GET /api/health` returns JSON `503 backend_not_configured`; signup therefore
-cannot reach FastAPI yet. The Worker no longer returns the static-site `405`
-for API routes.
+The frontend is deployed on Cloudflare Workers and the FastAPI backend is
+deployed on Render. The same-origin Worker proxy connects `/api/*` to FastAPI.
+Live checks on 2026-12-03 confirmed:
+
+- Frontend returns HTTP 200.
+- Proxied and direct `/api/health` return HTTP 200 after the health route's
+  database connection check.
+- CORS preflight from the frontend origin returns HTTP 200.
+- An unauthenticated request to `/api/agents` returns HTTP 401.
+- An intentionally incomplete registration body returns HTTP 422 with required
+  field validation; no production account was created during verification.
+
+The previous static-site API `405` is resolved. A valid production signup/login,
+Gemini generation, and mission execution have not been tested with a real
+account. The automated backend suite covers the local authentication and
+ownership flows.
 
 The backend requires an account for all API routes except the basic health check.
 Passwords are hashed with Argon2id, session tokens are stored only as hashes,
@@ -34,12 +46,10 @@ write requests require a CSRF token, and data queries are scoped to the
 authenticated account. Registration/login throttles and per-user daily model
 budgets are enforced by the backend.
 
-The frontend URL above is live. No hosted backend or production database has
-been configured. The Cloudflare GitHub Actions workflow is present, but its
-required deployment secrets have not yet been added. Local registration,
-login, ownership isolation, and model-budget behavior are covered by automated
-tests. A real production Gemini response and hosted deployment still require
-provider/hosting account configuration and verification.
+Production uses a PostgreSQL connection configured in Render; the provider
+identity and persistence across a service restart have not been independently
+verified. A real production Gemini response and complete authenticated
+mission flow remain unverified.
 
 ## Product capabilities
 
@@ -77,7 +87,8 @@ provider/hosting account configuration and verification.
 
 ```mermaid
 flowchart LR
-    Browser[React + TypeScript frontend] -->|HttpOnly session + CSRF| API[FastAPI routers]
+    Browser[React + TypeScript frontend] -->|HttpOnly session + CSRF| Worker[Cloudflare Worker: assets + same-origin API proxy]
+    Worker -->|/api/*| API[FastAPI routers on Render]
     API --> Auth[Argon2id accounts and opaque sessions]
     API --> Nexus[Nexus orchestrator]
     Nexus --> Planner[Intent, agent selection, task planning]
@@ -89,8 +100,8 @@ flowchart LR
     Gateway --> Compatible[OpenAI-compatible provider]
     API --> Store[SQLAlchemy owner-scoped store]
     Executor --> Store
-    Store --> SQLite[(SQLite local)]
-    Store -. optional driver .-> PostgreSQL[(PostgreSQL)]
+    Store --> PostgreSQL[(PostgreSQL production)]
+    Store -. local development .-> SQLite[(SQLite)]
 ```
 
 Independent tasks can run concurrently; dependency-aware tasks receive
@@ -109,6 +120,7 @@ details.
 - Backend: Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x, Alembic, Argon2id via `pwdlib`
 - Models: official Google `google-genai` SDK; optional OpenAI-compatible adapter
 - Database: SQLite locally; PostgreSQL driver available as an optional extra
+- Deployment: Cloudflare Workers, Render, and GitHub Actions
 - Tests/build: pytest, TypeScript compiler, Vite production build
 
 ## Repository structure
@@ -234,12 +246,12 @@ SQLite to an ephemeral host filesystem.
 
 ## Deployment configuration
 
-Deployment is not complete. `render.yaml` describes a free Render Python web
-service. `frontend/wrangler.jsonc` configures the existing `nexora-ai`
-Cloudflare Worker to serve Vite assets and run the Worker handler first for
-`/api/*`; `frontend/worker/index.ts` proxies those requests to FastAPI so the
-browser session stays same-origin. `frontend/functions/api/[[path]].ts` keeps
-the equivalent proxy available if the frontend is later hosted on Pages.
+The application is deployed as a Cloudflare Worker frontend/API proxy and a
+Render Python web service described by `render.yaml`. The Worker serves Vite
+assets and runs its handler first for `/api/*`; `frontend/worker/index.ts`
+proxies those requests to FastAPI so browser sessions stay same-origin.
+`frontend/functions/api/[[path]].ts` keeps the equivalent proxy available if
+the frontend is later hosted on Pages.
 
 The [Deploy Cloudflare Worker workflow](.github/workflows/deploy-worker.yml)
 runs on relevant pushes to `main`. It installs dependencies, builds and
@@ -266,6 +278,12 @@ hosting-managed values; never commit them or put them in frontend build
 variables. Use a PostgreSQL connection URL from a persistent database provider.
 The configured startup applies Alembic migrations before mission recovery.
 Take and verify a database backup before any production migration.
+
+The current frontend build produced a 341.91 KB JavaScript bundle (105.68 KB
+gzip) and 56.52 KB CSS (12.56 KB gzip). One warm request measurement from the
+deployment environment was 0.41 s for the frontend, 0.92 s for proxied health,
+and 0.71 s for direct Render health. These single-request timings include
+network/CDN overhead; they are not load-test or cold-start benchmarks.
 
 Free plans have material limits and are not an uptime or backup guarantee.
 Render documents that free web services sleep after 15 minutes idle, can take
@@ -303,18 +321,19 @@ before storing irreplaceable data. References:
 All application routes except `/api/health` require a valid session. Authenticated
 write requests require the session's CSRF token and an allowed `Origin`.
 Production disables OpenAPI and ReDoc. Local OpenAPI documentation is available
-at `http://127.0.0.1:8000/docs`; no public API URL exists.
+at `http://127.0.0.1:8000/docs`; the public API service and health URL are
+listed at the top of this README.
 
 ## Security and deployment status
 
-Authentication and ownership checks are implemented, but deployment is not
-configured or verified. Production requires HTTPS, a persistent PostgreSQL
-database, a hosting-managed session configuration, exact frontend CORS origins,
-server-side provider credentials, migration execution, backups, and monitoring.
-The static frontend must not contain provider keys or shared API tokens.
-Production also requires a same-origin/same-site API route (for example, an
-authenticated reverse proxy) so browsers can reliably send the HttpOnly
-session cookie. No hosted database, frontend, or backend URL currently exists.
+Authentication and ownership checks are implemented. The live health route
+verifies a database connection, CORS preflight succeeds for the frontend
+origin, and private routes reject unauthenticated requests. The proxy keeps
+session requests same-origin. A valid live signup/login, Gemini response,
+mission, and persistence across a service restart have not been independently
+verified; no disposable production account was created for these checks.
+Provider credentials remain backend-only and are configured through Render,
+not frontend build variables.
 
 The additive ownership migration preserves pre-existing records but leaves
 their `user_id` null. New accounts cannot access those records; do not assign
