@@ -245,15 +245,18 @@ The [Deploy Cloudflare Worker workflow](.github/workflows/deploy-worker.yml)
 runs on relevant pushes to `main`. It installs dependencies, builds and
 type-checks the frontend and Worker, then deploys with Cloudflare's official
 Wrangler action. Repository **Settings → Secrets and variables → Actions**
-must contain `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Scope the token
-to the account and Workers deployment permissions only. The workflow fails
-clearly rather than reporting a deployment when either secret is missing.
+must contain the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets and
+the `NEXORA_BACKEND_ORIGIN` variable set to the HTTPS origin of the Render API.
+Scope the token to the account and Workers deployment permissions only. The
+workflow fails clearly rather than reporting a deployment when a value is
+missing. The backend origin is a server-side Worker variable, not a `VITE_*`
+frontend setting.
 
-For a manual deployment, from `frontend`, run `npm ci`, `npm run build`, and
-`npx wrangler deploy`. Configure
-`NEXORA_BACKEND_ORIGIN` in Cloudflare Workers **Settings → Variables and
-Secrets** as the HTTPS origin of the Render service. Do not define it as a
-`VITE_*` build variable. Set the backend's `NEXORA_CORS_ORIGINS` to the exact
+For a manual Worker deployment, from `frontend`, run `npm ci`, `npm run build`,
+and `npx wrangler deploy`. Set `NEXORA_BACKEND_ORIGIN` in Cloudflare Workers
+**Settings → Variables and Secrets** to the HTTPS origin of the Render service.
+Do not define it as a `VITE_*` build variable. Set the backend's
+`NEXORA_CORS_ORIGINS` to the exact
 frontend origin:
 `["https://nexora-ai.kumarimanjusrimohantycse2024.workers.dev"]`.
 
