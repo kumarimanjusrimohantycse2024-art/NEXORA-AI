@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import RLock
 from typing import Any, Awaitable, Callable, Literal
 from uuid import uuid4
@@ -16,6 +16,7 @@ from app.db.models import (
     MissionRecord,
     MissionTaskRecord,
     ModelUsageRecord,
+    UserRecord,
 )
 from app.db.session import Database, database
 from app.schemas.conversation import (
@@ -60,10 +61,11 @@ class MissionStateStore:
         self._lock = RLock()
         self._execution_tasks: dict[str, asyncio.Task[None]] = {}
 
-    def create(self, mission: Mission) -> Mission:
+    def create(self, mission: Mission, *, user_id: str | None = None) -> Mission:
         with self._db.session_factory.begin() as session:
             row = MissionRecord(
                 id=mission.id,
+                user_id=user_id,
                 conversation_id=mission.conversation_id,
                 goal=mission.goal,
                 status=mission.status,
@@ -134,21 +136,37 @@ class MissionStateStore:
             )
         return mission.model_copy(deep=True)
 
-    def get(self, mission_id: str) -> Mission | None:
+    def get(self, mission_id: str, *, user_id: str | None = None) -> Mission | None:
         with self._db.session_factory() as session:
-            row = session.get(MissionRecord, mission_id)
+            statement = select(MissionRecord).where(MissionRecord.id == mission_id)
+            if user_id is not None:
+                statement = statement.where(MissionRecord.user_id == user_id)
+            row = session.scalar(statement)
             return self._to_mission(row) if row is not None else None
 
-    def list(self) -> list[Mission]:
+    def list(self, *, user_id: str | None = None) -> list[Mission]:
         with self._db.session_factory() as session:
+            statement = select(MissionRecord)
+            if user_id is not None:
+                statement = statement.where(MissionRecord.user_id == user_id)
             rows = session.scalars(
-                select(MissionRecord).order_by(MissionRecord.created_at.desc())
+                statement.order_by(MissionRecord.created_at.desc())
             ).all()
             return [self._to_mission(row) for row in rows]
 
-    def messages(self, mission_id: str) -> list[AgentMessage]:
+    def messages(
+        self,
+        mission_id: str,
+        *,
+        user_id: str | None = None,
+    ) -> list[AgentMessage]:
         with self._db.session_factory() as session:
-            if session.get(MissionRecord, mission_id) is None:
+            owner_query = select(MissionRecord.id).where(
+                MissionRecord.id == mission_id
+            )
+            if user_id is not None:
+                owner_query = owner_query.where(MissionRecord.user_id == user_id)
+            if session.scalar(owner_query) is None:
                 raise MissionNotFoundError(mission_id)
             rows = session.scalars(
                 select(AgentMessageRecord)
@@ -219,10 +237,21 @@ class MissionStateStore:
                 metadata=metadata or {},
             )
 
-    def start_execution(self, mission_id: str, runner: MissionRunner) -> Mission:
+    def start_execution(
+        self,
+        mission_id: str,
+        runner: MissionRunner,
+        *,
+        user_id: str | None = None,
+    ) -> Mission:
         with self._lock:
             with self._db.session_factory.begin() as session:
-                row = session.get(MissionRecord, mission_id)
+                statement = select(MissionRecord).where(
+                    MissionRecord.id == mission_id
+                )
+                if user_id is not None:
+                    statement = statement.where(MissionRecord.user_id == user_id)
+                row = session.scalar(statement)
                 if row is None:
                     raise MissionNotFoundError(mission_id)
                 if row.status != "pending":
@@ -244,10 +273,15 @@ class MissionStateStore:
                 raise MissionNotFoundError(mission_id)
             return mission
 
-    def cancel(self, mission_id: str) -> Mission:
+    def cancel(self, mission_id: str, *, user_id: str | None = None) -> Mission:
         with self._lock:
             with self._db.session_factory.begin() as session:
-                row = session.get(MissionRecord, mission_id)
+                statement = select(MissionRecord).where(
+                    MissionRecord.id == mission_id
+                )
+                if user_id is not None:
+                    statement = statement.where(MissionRecord.user_id == user_id)
+                row = session.scalar(statement)
                 if row is None:
                     raise MissionNotFoundError(mission_id)
                 if row.status not in {"pending", "planning", "executing"}:
@@ -452,10 +486,16 @@ class MissionStateStore:
                 recovered += 1
         return recovered
 
-    def create_conversation(self, title: str | None = None) -> Conversation:
+    def create_conversation(
+        self,
+        title: str | None = None,
+        *,
+        user_id: str | None = None,
+    ) -> Conversation:
         now = datetime.now(UTC)
         row = ConversationRecord(
             id=uuid4().hex,
+            user_id=user_id,
             title=(title or "New conversation")[:240],
             status="active",
             created_at=now,
@@ -478,27 +518,48 @@ class MissionStateStore:
             updated_at=now,
         )
 
-    def list_conversations(self) -> list[Conversation]:
+    def list_conversations(
+        self,
+        *,
+        user_id: str | None = None,
+    ) -> list[Conversation]:
         with self._db.session_factory() as session:
+            statement = select(ConversationRecord)
+            if user_id is not None:
+                statement = statement.where(ConversationRecord.user_id == user_id)
             rows = session.scalars(
-                select(ConversationRecord).order_by(ConversationRecord.updated_at.desc())
+                statement.order_by(ConversationRecord.updated_at.desc())
             ).all()
+            message_counts_query = select(
+                ConversationMessageRecord.conversation_id,
+                func.count(ConversationMessageRecord.id),
+            ).group_by(ConversationMessageRecord.conversation_id)
+            if user_id is not None:
+                message_counts_query = message_counts_query.join(
+                    ConversationRecord,
+                    ConversationRecord.id == ConversationMessageRecord.conversation_id,
+                ).where(ConversationRecord.user_id == user_id)
             message_counts = dict(
-                session.execute(
-                    select(
-                        ConversationMessageRecord.conversation_id,
-                        func.count(ConversationMessageRecord.id),
-                    ).group_by(ConversationMessageRecord.conversation_id)
-                ).all()
+                session.execute(message_counts_query).all()
             )
             return [
                 self._to_conversation(row, message_counts.get(row.id, 0))
                 for row in rows
             ]
 
-    def get_conversation(self, conversation_id: str) -> Conversation | None:
+    def get_conversation(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+    ) -> Conversation | None:
         with self._db.session_factory() as session:
-            row = session.get(ConversationRecord, conversation_id)
+            statement = select(ConversationRecord).where(
+                ConversationRecord.id == conversation_id
+            )
+            if user_id is not None:
+                statement = statement.where(ConversationRecord.user_id == user_id)
+            row = session.scalar(statement)
             if row is None:
                 return None
             count = session.scalar(
@@ -518,6 +579,7 @@ class MissionStateStore:
         mission_id: str | None = None,
         status: Literal["pending", "completed", "failed"] = "completed",
         error_code: str | None = None,
+        user_id: str | None = None,
     ) -> ConversationMessage:
         message = ConversationMessage(
             id=uuid4().hex,
@@ -531,7 +593,12 @@ class MissionStateStore:
             created_at=datetime.now(UTC),
         )
         with self._db.session_factory.begin() as session:
-            conversation = session.get(ConversationRecord, conversation_id)
+            statement = select(ConversationRecord).where(
+                ConversationRecord.id == conversation_id
+            )
+            if user_id is not None:
+                statement = statement.where(ConversationRecord.user_id == user_id)
+            conversation = session.scalar(statement)
             if conversation is None:
                 raise ConversationNotFoundError(conversation_id)
             session.add(
@@ -590,9 +657,15 @@ class MissionStateStore:
         conversation_id: str,
         *,
         limit: int | None = None,
+        user_id: str | None = None,
     ) -> list[ConversationMessage]:
         with self._db.session_factory() as session:
-            if session.get(ConversationRecord, conversation_id) is None:
+            owner_query = select(ConversationRecord.id).where(
+                ConversationRecord.id == conversation_id
+            )
+            if user_id is not None:
+                owner_query = owner_query.where(ConversationRecord.user_id == user_id)
+            if session.scalar(owner_query) is None:
                 raise ConversationNotFoundError(conversation_id)
             if limit is not None:
                 rows = session.scalars(
@@ -621,8 +694,13 @@ class MissionStateStore:
         conversation_id: str,
         *,
         limit: int,
+        user_id: str | None = None,
     ) -> list[ConversationMessage]:
-        return self.conversation_messages(conversation_id, limit=limit)
+        return self.conversation_messages(
+            conversation_id,
+            limit=limit,
+            user_id=user_id,
+        )
 
     def reserve_usage(
         self,
@@ -638,8 +716,11 @@ class MissionStateStore:
         reserved_output_tokens: int,
         max_calls: int,
         max_tokens: int,
+        max_user_calls_per_day: int,
+        max_user_tokens_per_day: int,
     ) -> str:
         with self._db.session_factory.begin() as session:
+            owner_id = None
             if mission_id:
                 mission = session.scalar(
                     select(MissionRecord)
@@ -648,6 +729,7 @@ class MissionStateStore:
                 )
                 if mission is None:
                     raise MissionNotFoundError(mission_id)
+                owner_id = mission.user_id
                 count, used = session.execute(
                     select(
                         func.count(ModelUsageRecord.id),
@@ -668,8 +750,44 @@ class MissionStateStore:
                     raise ModelBudgetExceeded("model_token_limit_exceeded")
             else:
                 needed = estimated_input_tokens + reserved_output_tokens
+                if conversation_id:
+                    owner_id = session.scalar(
+                        select(ConversationRecord.user_id).where(
+                            ConversationRecord.id == conversation_id
+                        )
+                    )
+
+            if owner_id is not None:
+                session.scalar(
+                    select(UserRecord.id)
+                    .where(UserRecord.id == owner_id)
+                    .with_for_update()
+                )
+                since = datetime.now(UTC) - timedelta(days=1)
+                daily_calls, daily_tokens = session.execute(
+                    select(
+                        func.count(ModelUsageRecord.id),
+                        func.coalesce(
+                            func.sum(
+                                ModelUsageRecord.input_tokens
+                                + ModelUsageRecord.output_tokens
+                                + ModelUsageRecord.reserved_tokens
+                            ),
+                            0,
+                        ),
+                    ).where(
+                        ModelUsageRecord.user_id == owner_id,
+                        ModelUsageRecord.created_at >= since,
+                    )
+                ).one()
+                if daily_calls >= max_user_calls_per_day:
+                    raise ModelBudgetExceeded("user_daily_model_call_limit_exceeded")
+                if daily_tokens + needed > max_user_tokens_per_day:
+                    raise ModelBudgetExceeded("user_daily_model_token_limit_exceeded")
+
             usage = ModelUsageRecord(
                 id=uuid4().hex,
+                user_id=owner_id,
                 mission_id=mission_id,
                 conversation_id=conversation_id,
                 task_key=task_key,
@@ -721,28 +839,35 @@ class MissionStateStore:
                 },
             )
 
-    def usage_summary(self, *, max_calls: int, max_tokens: int) -> UsageSummary:
+    def usage_summary(
+        self,
+        *,
+        max_calls: int,
+        max_tokens: int,
+        user_id: str | None = None,
+    ) -> UsageSummary:
         with self._db.session_factory() as session:
+            statement = select(
+                func.count(ModelUsageRecord.id),
+                func.coalesce(func.sum(case(
+                    (ModelUsageRecord.status == "completed", 1),
+                    else_=0,
+                )), 0),
+                func.coalesce(func.sum(case(
+                    (
+                        ModelUsageRecord.status.not_in(("completed", "started")),
+                        1,
+                    ),
+                    else_=0,
+                )), 0),
+                func.coalesce(func.sum(ModelUsageRecord.input_tokens), 0),
+                func.coalesce(func.sum(ModelUsageRecord.output_tokens), 0),
+                func.coalesce(func.sum(ModelUsageRecord.reserved_tokens), 0),
+            )
+            if user_id is not None:
+                statement = statement.where(ModelUsageRecord.user_id == user_id)
             total_calls, completed, failed, input_tokens, output_tokens, reserved = (
-                session.execute(
-                    select(
-                        func.count(ModelUsageRecord.id),
-                        func.coalesce(func.sum(case(
-                            (ModelUsageRecord.status == "completed", 1),
-                            else_=0,
-                        )), 0),
-                        func.coalesce(func.sum(case(
-                            (
-                                ModelUsageRecord.status.not_in(("completed", "started")),
-                                1,
-                            ),
-                            else_=0,
-                        )), 0),
-                        func.coalesce(func.sum(ModelUsageRecord.input_tokens), 0),
-                        func.coalesce(func.sum(ModelUsageRecord.output_tokens), 0),
-                        func.coalesce(func.sum(ModelUsageRecord.reserved_tokens), 0),
-                    )
-                ).one()
+                session.execute(statement).one()
             )
         return UsageSummary(
             total_calls=total_calls,
@@ -766,9 +891,21 @@ class MissionStateStore:
         conversation_id: str | None = None,
         task_key: str | None = None,
     ) -> None:
+        user_id = None
+        if mission_id:
+            user_id = session.scalar(
+                select(MissionRecord.user_id).where(MissionRecord.id == mission_id)
+            )
+        if user_id is None and conversation_id:
+            user_id = session.scalar(
+                select(ConversationRecord.user_id).where(
+                    ConversationRecord.id == conversation_id
+                )
+            )
         session.add(
             ExecutionEventRecord(
                 id=uuid4().hex,
+                user_id=user_id,
                 mission_id=mission_id,
                 conversation_id=conversation_id,
                 task_key=task_key,

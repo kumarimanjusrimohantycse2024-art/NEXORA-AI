@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: nexora-ai-api
+    runtime: python
+    plan: free
+    buildCommand: python -m pip install --upgrade pip && python -m pip install -e ".[postgres]"
+    startCommand: python -m uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: NEXORA_ENVIRONMENT
+        value: production
+      - key: NEXORA_AUTH_COOKIE_SECURE
+        value: "true"
+      - key: NEXORA_AUTH_COOKIE_SAMESITE
+        value: lax
+      - key: NEXORA_MODEL_PROVIDER
+        value: gemini
+      - key: NEXORA_DATABASE_URL
+        sync: false
+      - key: NEXORA_CORS_ORIGINS
+        sync: false
+      - key: NEXORA_GEMINI_API_KEY
+        sync: false
+      - key: NEXORA_GEMINI_MODEL
+        sync: false

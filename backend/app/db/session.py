@@ -15,6 +15,13 @@ class Database:
             engine_options["connect_args"] = {"check_same_thread": False}
             if ":memory:" in self.url:
                 engine_options["poolclass"] = StaticPool
+        else:
+            settings = get_settings()
+            engine_options.update(
+                pool_size=settings.database_pool_size,
+                max_overflow=settings.database_max_overflow,
+                pool_recycle=1800,
+            )
         self.engine: Engine = create_engine(self.url, **engine_options)
         if self.url.startswith("sqlite"):
             event.listen(self.engine, "connect", self._enable_sqlite_foreign_keys)

@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     DateTime,
     Float,
@@ -24,13 +25,53 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+class UserRecord(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class AuthSessionRecord(Base):
+    __tablename__ = "auth_sessions"
+    __table_args__ = (Index("ix_auth_sessions_user_expires", "user_id", "expires_at"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthRateLimitRecord(Base):
+    __tablename__ = "auth_rate_limits"
+    __table_args__ = (Index("ix_auth_rate_limits_window_start", "window_start"),)
+
+    bucket_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_start: Mapped[int] = mapped_column(Integer)
+    request_count: Mapped[int] = mapped_column(Integer)
+
+
 class ConversationRecord(Base):
     __tablename__ = "conversations"
     __table_args__ = (
         Index("ix_conversations_updated_at", "updated_at"),
+        Index("ix_conversations_user_updated", "user_id", "updated_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     title: Mapped[str] = mapped_column(String(240), default="New conversation")
     status: Mapped[str] = mapped_column(String(24), default="active")
     workspace_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
@@ -49,9 +90,14 @@ class MissionRecord(Base):
     __tablename__ = "missions"
     __table_args__ = (
         Index("ix_missions_status_created_at", "status", "created_at"),
+        Index("ix_missions_user_created", "user_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     conversation_id: Mapped[str | None] = mapped_column(
         ForeignKey("conversations.id", ondelete="SET NULL"),
         nullable=True,
@@ -171,9 +217,14 @@ class ModelUsageRecord(Base):
     __table_args__ = (
         Index("ix_model_usage_mission_created", "mission_id", "created_at"),
         Index("ix_model_usage_conversation_created", "conversation_id", "created_at"),
+        Index("ix_model_usage_user_created", "user_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     mission_id: Mapped[str | None] = mapped_column(
         ForeignKey("missions.id", ondelete="SET NULL"),
         nullable=True,
@@ -201,9 +252,16 @@ class ModelUsageRecord(Base):
 
 class ExecutionEventRecord(Base):
     __tablename__ = "execution_events"
-    __table_args__ = (Index("ix_execution_events_mission_created", "mission_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_execution_events_mission_created", "mission_id", "created_at"),
+        Index("ix_execution_events_user_created", "user_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     mission_id: Mapped[str | None] = mapped_column(
         ForeignKey("missions.id", ondelete="CASCADE"),
         nullable=True,

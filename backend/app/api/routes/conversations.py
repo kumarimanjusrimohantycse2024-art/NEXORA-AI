@@ -1,5 +1,7 @@
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.api.dependencies import get_current_user
+from app.services.auth_service import AuthIdentity
 from app.schemas.conversation import (
     Conversation,
     ConversationCreateRequest,
@@ -16,13 +18,18 @@ router = APIRouter(prefix="/conversations", tags=["conversations"])
 
 
 @router.post("", response_model=Conversation, status_code=status.HTTP_201_CREATED)
-def create_conversation(request: ConversationCreateRequest) -> Conversation:
-    return conversation_service.create(request.title)
+def create_conversation(
+    request: ConversationCreateRequest,
+    current_user: AuthIdentity = Depends(get_current_user),
+) -> Conversation:
+    return conversation_service.create(request.title, user_id=current_user.id)
 
 
 @router.get("", response_model=ConversationListResponse)
-def list_conversations() -> ConversationListResponse:
-    conversations = conversation_service.list()
+def list_conversations(
+    current_user: AuthIdentity = Depends(get_current_user),
+) -> ConversationListResponse:
+    conversations = conversation_service.list(user_id=current_user.id)
     return ConversationListResponse(
         conversations=conversations,
         total=len(conversations),
@@ -30,8 +37,14 @@ def list_conversations() -> ConversationListResponse:
 
 
 @router.get("/{conversation_id}", response_model=Conversation)
-def get_conversation(conversation_id: str) -> Conversation:
-    conversation = conversation_service.get(conversation_id)
+def get_conversation(
+    conversation_id: str,
+    current_user: AuthIdentity = Depends(get_current_user),
+) -> Conversation:
+    conversation = conversation_service.get(
+        conversation_id,
+        user_id=current_user.id,
+    )
     if conversation is None:
         raise _not_found(conversation_id)
     return conversation
@@ -41,9 +54,15 @@ def get_conversation(conversation_id: str) -> Conversation:
     "/{conversation_id}/messages",
     response_model=ConversationMessagesResponse,
 )
-def get_conversation_messages(conversation_id: str) -> ConversationMessagesResponse:
+def get_conversation_messages(
+    conversation_id: str,
+    current_user: AuthIdentity = Depends(get_current_user),
+) -> ConversationMessagesResponse:
     try:
-        messages = conversation_service.messages(conversation_id)
+        messages = conversation_service.messages(
+            conversation_id,
+            user_id=current_user.id,
+        )
     except ConversationNotFoundError as error:
         raise _not_found(conversation_id) from error
     return ConversationMessagesResponse(
@@ -61,6 +80,7 @@ def get_conversation_messages(conversation_id: str) -> ConversationMessagesRespo
 async def send_conversation_message(
     conversation_id: str,
     request: SendConversationMessageRequest,
+    current_user: AuthIdentity = Depends(get_current_user),
 ) -> ConversationTurnResponse:
     if (
         request.requested_agent_id
@@ -79,6 +99,7 @@ async def send_conversation_message(
             conversation_id,
             content=request.content,
             requested_agent_id=request.requested_agent_id,
+            user_id=current_user.id,
         )
     except ConversationNotFoundError as error:
         raise _not_found(conversation_id) from error

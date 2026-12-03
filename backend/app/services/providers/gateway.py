@@ -90,6 +90,12 @@ class ModelGateway:
                 reserved_output_tokens=request.max_tokens,
                 max_calls=self._settings.max_model_calls_per_mission,
                 max_tokens=self._settings.max_model_tokens_per_mission,
+                max_user_calls_per_day=(
+                    self._settings.max_model_calls_per_user_per_day
+                ),
+                max_user_tokens_per_day=(
+                    self._settings.max_model_tokens_per_user_per_day
+                ),
             )
         except ModelBudgetExceeded as error:
             code = str(error)
@@ -103,7 +109,7 @@ class ModelGateway:
             )
             raise ModelGatewayError(
                 code,
-                "The configured per-mission model usage limit has been reached.",
+                _budget_message(code),
             ) from error
 
         try:
@@ -214,6 +220,8 @@ class ModelGateway:
             reserved_output_tokens=0,
             max_calls=self._settings.max_model_calls_per_mission,
             max_tokens=self._settings.max_model_tokens_per_mission,
+            max_user_calls_per_day=self._settings.max_model_calls_per_user_per_day,
+            max_user_tokens_per_day=self._settings.max_model_tokens_per_user_per_day,
         )
         self._store.finish_usage(
             usage_id,
@@ -226,3 +234,11 @@ class ModelGateway:
     @staticmethod
     def _estimate_tokens(text: str) -> int:
         return (len(text) + 3) // 4
+
+
+def _budget_message(code: str) -> str:
+    if code == "user_daily_model_call_limit_exceeded":
+        return "The account's daily AI call limit has been reached."
+    if code == "user_daily_model_token_limit_exceeded":
+        return "The account's daily AI token limit has been reached."
+    return "The configured per-mission model usage limit has been reached."

@@ -1,4 +1,5 @@
 from app.core.config import get_settings
+from app.services.auth_service import AuthService
 from app.services.execution.agent_executor import AgentExecutor
 from app.services.execution.execution_engine import ExecutionEngine
 from app.services.conversation_service import ConversationService
@@ -10,6 +11,7 @@ from app.services.providers.registry import ProviderRegistry
 
 settings = get_settings()
 mission_store = MissionStateStore()
+auth_service = AuthService(settings=settings)
 provider_registry = ProviderRegistry(settings)
 model_gateway = ModelGateway(provider_registry, mission_store, settings)
 agent_executor = AgentExecutor(provider_registry, model_gateway, mission_store)

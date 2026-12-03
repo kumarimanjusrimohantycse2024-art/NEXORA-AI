@@ -50,6 +50,7 @@ class MissionOrchestrator:
         goal: str,
         *,
         conversation_id: str | None = None,
+        user_id: str | None = None,
         requested_agent_id: str | None = None,
         requested_agent_ids: list[str] | None = None,
     ) -> Mission:
@@ -79,7 +80,7 @@ class MissionOrchestrator:
             selected_agents=[],
             subtasks=[],
         )
-        self._store.create(mission)
+        self._store.create(mission, user_id=user_id)
 
         planning_mode = "rules"
         rule_intent = self._classifier.classify(goal)
@@ -89,6 +90,7 @@ class MissionOrchestrator:
                     intent = await self._provider_classify(
                         mission_id=mission.id,
                         conversation_id=conversation_id,
+                        user_id=user_id,
                         goal=goal,
                     )
                     intent = self._ground_provider_intent(intent, rule_intent)
@@ -196,6 +198,7 @@ class MissionOrchestrator:
         *,
         mission_id: str,
         conversation_id: str | None,
+        user_id: str | None,
         goal: str,
     ) -> IntentAnalysis:
         if self._gateway is None:
@@ -204,6 +207,7 @@ class MissionOrchestrator:
             self._store.recent_conversation_context(
                 conversation_id,
                 limit=self._settings.max_conversation_history,
+                user_id=user_id,
             )
             if conversation_id
             else []
@@ -263,13 +267,17 @@ class MissionOrchestrator:
             )
         return generated.structured
 
-    def execute(self, mission_id: str) -> Mission:
+    def execute(self, mission_id: str, *, user_id: str | None = None) -> Mission:
         if self._execution_engine is None:
             raise RuntimeError("The mission execution engine is unavailable.")
-        return self._store.start_execution(mission_id, self._execution_engine.run)
+        return self._store.start_execution(
+            mission_id,
+            self._execution_engine.run,
+            user_id=user_id,
+        )
 
-    def cancel(self, mission_id: str) -> Mission:
-        return self._store.cancel(mission_id)
+    def cancel(self, mission_id: str, *, user_id: str | None = None) -> Mission:
+        return self._store.cancel(mission_id, user_id=user_id)
 
     def get_status(self) -> OrchestratorStatusResponse:
         settings = self._settings

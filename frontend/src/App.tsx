@@ -10,7 +10,6 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
-  ChevronDown,
   CircleHelp,
   Code2,
   Compass,
@@ -25,6 +24,7 @@ import {
   LayoutDashboard,
   LifeBuoy,
   LoaderCircle,
+  LogOut,
   Menu,
   MessageCircle,
   Network,
@@ -43,20 +43,26 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  ApiError,
   cancelMission,
   createConversation,
   executeMission,
   fetchAgents,
+  fetchCurrentUser,
   fetchConversationMessages,
   fetchConversations,
   fetchMissions,
   fetchMissionMessages,
   fetchOrchestratorStatus,
   fetchUsageSummary,
+  login,
+  logout,
   planMission,
+  register,
   sendConversationMessage,
 } from "./lib/api";
 import type { AgentIcon, AgentProfile } from "./types/agent";
+import type { AuthenticatedUser } from "./types/auth";
 import type {
   Mission,
   MissionMessage,
@@ -108,6 +114,10 @@ const AGENT_COLORS: Record<string, string> = {
 };
 
 function App() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthenticatedUser | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [activeScreen, setActiveScreen] = useState<Screen>("Dashboard");
   const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [loadingAgents, setLoadingAgents] = useState(true);
@@ -119,7 +129,39 @@ function App() {
   const [orchestratorStatus, setOrchestratorStatus] = useState<OrchestratorStatus | null>(null);
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    void fetchCurrentUser()
+      .then((session) => {
+        if (active) setAuthUser(session.user);
+      })
+      .catch((error) => {
+        if (!active) return;
+        if (error instanceof ApiError && error.status === 401) {
+          setAuthUser(null);
+          return;
+        }
+        setAuthError(error instanceof Error ? error.message : "Could not check your session.");
+      })
+      .finally(() => {
+        if (active) setAuthLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setAuthUser(null);
+      setAuthError("Your session expired. Sign in again to continue.");
+    };
+    window.addEventListener("nexora:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("nexora:unauthorized", handleUnauthorized);
+  }, []);
+
   const loadAgents = useCallback(async (signal?: AbortSignal) => {
+    if (!authUser) return;
     setLoadingAgents(true);
     setApiError(null);
     try {
@@ -131,19 +173,21 @@ function App() {
     } finally {
       if (!signal?.aborted) setLoadingAgents(false);
     }
-  }, []);
+  }, [authUser]);
 
   useEffect(() => {
+    if (!authUser) return;
     const controller = new AbortController();
     void loadAgents(controller.signal);
     return () => controller.abort();
-  }, [loadAgents]);
+  }, [authUser, loadAgents]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [activeScreen]);
 
   const refreshMissions = useCallback(async (silent = false) => {
+    if (!authUser) return;
     if (!silent) setLoadingMissions(true);
     try {
       const result = await fetchMissions();
@@ -155,18 +199,20 @@ function App() {
     } finally {
       if (!silent) setLoadingMissions(false);
     }
-  }, []);
+  }, [authUser]);
 
   useEffect(() => {
+    if (!authUser) return;
     void fetchOrchestratorStatus()
       .then(setOrchestratorStatus)
       .catch(() => setOrchestratorStatus(null));
     void fetchUsageSummary()
       .then(setUsageSummary)
       .catch(() => setUsageSummary(null));
-  }, []);
+  }, [authUser]);
 
   useEffect(() => {
+    if (!authUser) return;
     if (activeScreen === "Dashboard" || activeScreen === "Mission Control") {
       void refreshMissions();
     }
@@ -185,6 +231,36 @@ function App() {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }
   };
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    setAuthError(null);
+    try {
+      await logout();
+      setAuthUser(null);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not sign out.");
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const handleAuthenticated = (user: AuthenticatedUser) => {
+    setAuthError(null);
+    setAuthUser(user);
+  };
+
+  if (authLoading) {
+    return <div className="auth-loading"><LoaderCircle size={20} className="spin-icon" />Checking secure session…</div>;
+  }
+  if (!authUser) {
+    return (
+      <AuthScreen
+        initialError={authError}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -220,11 +296,19 @@ function App() {
             </div>
           </div>
           <div className="topbar-actions">
-            <span className="system-status"><span className="preview-dot" /> Local preview</span>
+            <span className="system-status"><span className="preview-dot" /> Signed in</span>
             <div className="user-menu">
-              <div className="user-avatar">N</div>
-              <div className="user-meta"><strong>Workspace owner</strong><span>Personal workspace</span></div>
-              <ChevronDown size={14} className="muted-icon" />
+              <div className="user-avatar">{authUser.email.slice(0, 1).toUpperCase()}</div>
+              <div className="user-meta"><strong>{authUser.email}</strong><span>Personal account</span></div>
+              <button
+                className="icon-button logout-button"
+                aria-label="Sign out"
+                title="Sign out"
+                disabled={loggingOut}
+                onClick={() => void handleLogout()}
+              >
+                {loggingOut ? <LoaderCircle size={15} className="spin-icon" /> : <LogOut size={15} />}
+              </button>
             </div>
           </div>
         </header>
@@ -270,7 +354,7 @@ function App() {
               )}
               {activeScreen === "Knowledge Vault" && <KnowledgeVault />}
               {activeScreen === "Settings" && (
-                <SettingsScreen apiError={apiError} apiLoading={loadingAgents} status={orchestratorStatus} usage={usageSummary} onRetry={() => void loadAgents()} />
+                <SettingsScreen authEmail={authUser.email} apiError={apiError} apiLoading={loadingAgents} status={orchestratorStatus} usage={usageSummary} onRetry={() => void loadAgents()} />
               )}
             </motion.div>
           </AnimatePresence>
@@ -281,6 +365,102 @@ function App() {
         </div>
       </main>
     </div>
+  );
+}
+
+function AuthScreen({
+  initialError,
+  onAuthenticated,
+}: {
+  initialError: string | null;
+  onAuthenticated: (user: AuthenticatedUser) => void;
+}) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(initialError);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    try {
+      const session = mode === "register"
+        ? await register(email, password)
+        : await login(email, password);
+      setPassword("");
+      onAuthenticated(session.user);
+    } catch (authError) {
+      setError(
+        authError instanceof ApiError
+          ? authError.message
+          : authError instanceof Error
+            ? authError.message
+            : "Authentication failed. Try again.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <main className="auth-page">
+      <section className="auth-card" aria-labelledby="auth-title">
+        <div className="auth-brand-mark"><Hexagon size={24} /><span /></div>
+        <p className="eyebrow">ONE INTELLIGENCE. MANY MINDS.</p>
+        <h1 id="auth-title">{mode === "login" ? "Welcome back." : "Create your account."}</h1>
+        <p className="auth-copy">
+          Sign in to your private NEXORA workspace. Your missions and conversations are scoped to your account.
+        </p>
+        {error && <div className="mission-alert" role="alert"><AlertCircle size={16} />{error}</div>}
+        <form className="auth-form" onSubmit={(event) => void handleSubmit(event)}>
+          <label htmlFor="auth-email">Email address</label>
+          <input
+            id="auth-email"
+            type="email"
+            autoComplete="email"
+            required
+            maxLength={254}
+            value={email}
+            disabled={submitting}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+          <label htmlFor="auth-password">Password</label>
+          <input
+            id="auth-password"
+            type="password"
+            autoComplete={mode === "register" ? "new-password" : "current-password"}
+            required
+            minLength={mode === "register" ? 12 : 1}
+            maxLength={128}
+            value={password}
+            disabled={submitting}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+          {mode === "register" && (
+            <small className="auth-hint">Use at least 12 characters. Passwords are protected with Argon2id.</small>
+          )}
+          <button className="button button-primary auth-submit" type="submit" disabled={submitting}>
+            {submitting && <LoaderCircle size={15} className="spin-icon" />}
+            {submitting ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}
+          </button>
+        </form>
+        <p className="auth-switch">
+          {mode === "login" ? "New to NEXORA?" : "Already have an account?"}
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => {
+              setMode((current) => current === "login" ? "register" : "login");
+              setError(null);
+            }}
+          >
+            {mode === "login" ? "Create an account" : "Sign in"}
+          </button>
+        </p>
+      </section>
+    </main>
   );
 }
 
@@ -334,7 +514,7 @@ function Sidebar({
           <div className="credits-note">AI provider <span>{providerStatus === "configured" ? "Configured" : "Not configured"}</span></div>
         </div>
         <div className="help-link"><CircleHelp size={16} /> Foundation preview</div>
-        <div className="sidebar-version"><span className="version-pill">BETA</span> v0.2.0 <span className="version-spacer" /> AI foundation</div>
+        <div className="sidebar-version"><span className="version-pill">BETA</span> v0.3.0 <span className="version-spacer" /> AI foundation</div>
       </div>
     </aside>
   );
@@ -907,7 +1087,7 @@ function AgentMessenger({
         </section>
         <section className="panel conversation-panel">
           {currentAgent ? <><div className="conversation-head"><AgentAvatar agent={currentAgent} /><div><strong>{currentAgent.name}</strong><span>{currentAgent.role} <i /> {providerStatus === "configured" ? "Provider configured" : "Provider unavailable"}</span></div><Ellipsis size={18} className="muted-icon" aria-hidden="true" /></div>
-          {activeConversation && <div className="active-conversation-title"><strong>{activeConversation.title}</strong><span>Messages are stored by the backend; this workspace has no authentication or user isolation.</span></div>}
+          {activeConversation && <div className="active-conversation-title"><strong>{activeConversation.title}</strong><span>Messages are stored privately for your account.</span></div>}
           <div className="conversation-messages" aria-live="polite">
             {loadingMessages && messages.length === 0 ? <LoadingLine label="Loading message history…" /> : messages.length ? messages.map((message) => {
               const respondingAgent = agents.find((agent) => agent.id === message.agent_id);
@@ -1060,29 +1240,32 @@ function KnowledgeVault() {
 }
 
 function SettingsScreen({
+  authEmail,
   apiError,
   apiLoading,
   status,
   usage,
   onRetry,
 }: {
+  authEmail: string;
   apiError: string | null;
   apiLoading: boolean;
   status: OrchestratorStatus | null;
   usage: UsageSummary | null;
   onRetry: () => void;
 }) {
-  const apiUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api";
+  const apiUrl = import.meta.env.VITE_API_BASE_URL ??
+    (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
   return (
     <>
-      <PageHeading eyebrow="YOUR WORKSPACE" title={<>System <span className="text-gradient">settings.</span></>} subtitle="Configuration for your NEXORA AI foundation." />
+      <PageHeading eyebrow="YOUR ACCOUNT" title={<>System <span className="text-gradient">settings.</span></>} subtitle="Account and connection details for your NEXORA AI workspace." />
       <div className="settings-layout">
-        <nav className="panel settings-nav" aria-label="Settings sections"><a className="settings-link settings-link-active" href="#workspace"><Settings size={16} /> Workspace</a><a className="settings-link" href="#connections"><Radio size={16} /> Connections</a><a className="settings-link" href="#about"><LifeBuoy size={16} /> About</a></nav>
+        <nav className="panel settings-nav" aria-label="Settings sections"><a className="settings-link settings-link-active" href="#workspace"><Settings size={16} /> Account</a><a className="settings-link" href="#connections"><Radio size={16} /> Connections</a><a className="settings-link" href="#about"><LifeBuoy size={16} /> About</a></nav>
         <div className="settings-content">
-          <section className="panel settings-section" id="workspace"><div className="settings-section-head"><div><h3>Workspace profile</h3><p>Basic details for this local workspace.</p></div><span className="saved-badge"><Check size={13} /> Local preview</span></div><div className="form-row"><label>Workspace name</label><input value="Personal workspace" readOnly /></div><div className="form-row"><label>Plan</label><input value="Free preview" readOnly /></div></section>
-          <section className="panel settings-section" id="connections"><div className="settings-section-head"><div><h3>API connection</h3><p>Frontend connection to your local NEXORA backend.</p></div><span className={`connection-pill ${apiError ? "connection-offline" : ""}`}><span />{apiLoading ? "Checking" : apiError ? "Disconnected" : "Connected"}</span></div><div className="form-row"><label>API base URL</label><input value={apiUrl} readOnly /><small>Set VITE_API_BASE_URL in frontend/.env.local to change this value.</small></div><div className="about-row"><span>Model provider</span><strong>{status?.provider_name ?? "Not configured"}</strong></div><div className="about-row"><span>Selected model</span><strong>{status?.model_name ?? "—"}</strong></div><p className="settings-note">{status?.provider_message ?? "Provider status is unavailable."} Credentials remain server-side.</p>{apiError && <button className="button button-secondary retry-button" onClick={onRetry}>Retry API connection <ArrowRight size={14} /></button>}</section>
-          <section className="panel settings-section"><div className="settings-section-head"><div><h3>Model usage limits</h3><p>Persistent usage estimates and configured per-mission caps.</p></div></div><div className="about-row"><span>Recorded calls</span><strong>{usage?.total_calls ?? "—"}</strong></div><div className="about-row"><span>Completed / failed</span><strong>{usage ? `${usage.completed_calls} / ${usage.failed_calls}` : "—"}</strong></div><div className="about-row"><span>Input / output tokens</span><strong>{usage ? `${usage.input_tokens.toLocaleString()} / ${usage.output_tokens.toLocaleString()}` : "—"}</strong></div><div className="about-row"><span>Calls per mission</span><strong>{status?.max_model_calls_per_mission ?? "—"}</strong></div><div className="about-row"><span>Token budget per mission</span><strong>{status?.max_model_tokens_per_mission.toLocaleString() ?? "—"}</strong></div><div className="about-row"><span>Mission timeout</span><strong>{status?.mission_timeout_seconds ?? "—"} sec</strong></div><p className="settings-note">Usage is an aggregate for this installation, not an authenticated user account. Provider token counts are used when returned; otherwise estimates are recorded.</p></section>
-          <section className="panel settings-section" id="about"><div className="settings-section-head"><div><h3>About NEXORA AI</h3><p>Persistent multi-agent application foundation.</p></div><span className="version-pill">BETA</span></div><div className="about-row"><span>Application version</span><strong>0.2.0</strong></div><div className="about-row"><span>Persistence</span><strong>SQLAlchemy · SQLite default</strong></div><div className="about-row"><span>Authentication / ownership</span><strong>Not implemented</strong></div></section>
+          <section className="panel settings-section" id="workspace"><div className="settings-section-head"><div><h3>Account profile</h3><p>Details for the account currently signed in.</p></div><span className="saved-badge"><Check size={13} /> Active account</span></div><div className="form-row"><label>Email address</label><input value={authEmail} readOnly /></div><div className="form-row"><label>Data access</label><input value="Personal account" readOnly /></div></section>
+          <section className="panel settings-section" id="connections"><div className="settings-section-head"><div><h3>API connection</h3><p>Configured connection between this frontend and the NEXORA backend.</p></div><span className={`connection-pill ${apiError ? "connection-offline" : ""}`}><span />{apiLoading ? "Checking" : apiError ? "Disconnected" : "Connected"}</span></div><div className="form-row"><label>API base URL</label><input value={apiUrl} readOnly /><small>Set VITE_API_BASE_URL in frontend/.env.local to override the default.</small></div><div className="about-row"><span>Model provider</span><strong>{status?.provider_name ?? "Not configured"}</strong></div><div className="about-row"><span>Selected model</span><strong>{status?.model_name ?? "—"}</strong></div><p className="settings-note">{status?.provider_message ?? "Provider status is unavailable."} Credentials remain server-side.</p>{apiError && <button className="button button-secondary retry-button" onClick={onRetry}>Retry API connection <ArrowRight size={14} /></button>}</section>
+          <section className="panel settings-section"><div className="settings-section-head"><div><h3>Model usage limits</h3><p>Persistent usage for this account and configured per-mission caps.</p></div></div><div className="about-row"><span>Recorded calls</span><strong>{usage?.total_calls ?? "—"}</strong></div><div className="about-row"><span>Completed / failed</span><strong>{usage ? `${usage.completed_calls} / ${usage.failed_calls}` : "—"}</strong></div><div className="about-row"><span>Input / output tokens</span><strong>{usage ? `${usage.input_tokens.toLocaleString()} / ${usage.output_tokens.toLocaleString()}` : "—"}</strong></div><div className="about-row"><span>Calls per mission</span><strong>{status?.max_model_calls_per_mission ?? "—"}</strong></div><div className="about-row"><span>Token budget per mission</span><strong>{status?.max_model_tokens_per_mission.toLocaleString() ?? "—"}</strong></div><div className="about-row"><span>Mission timeout</span><strong>{status?.mission_timeout_seconds ?? "—"} sec</strong></div><p className="settings-note">Usage is scoped to your account. Provider token counts are used when returned; otherwise estimates are recorded.</p></section>
+          <section className="panel settings-section" id="about"><div className="settings-section-head"><div><h3>About NEXORA AI</h3><p>Persistent multi-agent application foundation.</p></div><span className="version-pill">BETA</span></div><div className="about-row"><span>Application version</span><strong>0.3.0</strong></div><div className="about-row"><span>Persistence</span><strong>SQLite local · PostgreSQL production</strong></div><div className="about-row"><span>Authentication / ownership</span><strong>Argon2id · account-scoped records</strong></div></section>
         </div>
       </div>
     </>

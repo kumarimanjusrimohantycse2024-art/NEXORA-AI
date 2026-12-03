@@ -26,17 +26,35 @@ class ConversationService:
         self._nexus = nexus
         self._execution_engine = execution_engine
 
-    def create(self, title: str | None = None) -> Conversation:
-        return self._store.create_conversation(title)
+    def create(
+        self,
+        title: str | None = None,
+        *,
+        user_id: str | None = None,
+    ) -> Conversation:
+        return self._store.create_conversation(title, user_id=user_id)
 
-    def list(self) -> list[Conversation]:
-        return self._store.list_conversations()
+    def list(self, *, user_id: str | None = None) -> list[Conversation]:
+        return self._store.list_conversations(user_id=user_id)
 
-    def get(self, conversation_id: str) -> Conversation | None:
-        return self._store.get_conversation(conversation_id)
+    def get(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+    ) -> Conversation | None:
+        return self._store.get_conversation(conversation_id, user_id=user_id)
 
-    def messages(self, conversation_id: str) -> list[ConversationMessage]:
-        return self._store.conversation_messages(conversation_id)
+    def messages(
+        self,
+        conversation_id: str,
+        *,
+        user_id: str | None = None,
+    ) -> list[ConversationMessage]:
+        return self._store.conversation_messages(
+            conversation_id,
+            user_id=user_id,
+        )
 
     async def send(
         self,
@@ -44,17 +62,23 @@ class ConversationService:
         *,
         content: str,
         requested_agent_id: str | None,
+        user_id: str | None = None,
     ) -> ConversationTurnResponse:
-        if self._store.get_conversation(conversation_id) is None:
+        if self._store.get_conversation(
+            conversation_id,
+            user_id=user_id,
+        ) is None:
             raise ConversationNotFoundError(conversation_id)
         user_message = self._store.add_conversation_message(
             conversation_id,
             role="user",
             content=content,
+            user_id=user_id,
         )
         mission = await self._nexus.plan(
             content,
             conversation_id=conversation_id,
+            user_id=user_id,
             requested_agent_id=requested_agent_id,
         )
         if mission.status == "failed":
@@ -67,6 +91,7 @@ class ConversationService:
                 content=f"Mission planning failed: {error}",
                 status="failed",
                 error_code=error.split(":", maxsplit=1)[0],
+                user_id=user_id,
             )
             return ConversationTurnResponse(
                 conversation_id=conversation_id,
@@ -82,6 +107,7 @@ class ConversationService:
             mission_id=mission.id,
             content="",
             status="pending",
+            user_id=user_id,
         )
         try:
             self._store.start_execution(

@@ -1,4 +1,5 @@
 import type { AgentListResponse } from "../types/agent";
+import type { AuthSession } from "../types/auth";
 import type {
   Conversation,
   ConversationListResponse,
@@ -12,7 +13,10 @@ import type {
 } from "../types/mission";
 
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api";
+  import.meta.env.VITE_API_BASE_URL ??
+  (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
+
+let csrfToken: string | null = null;
 
 export class ApiError extends Error {
   constructor(
@@ -27,8 +31,20 @@ export class ApiError extends Error {
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
+  const headers = new Headers(init?.headers);
+  if (
+    init?.method &&
+    !["GET", "HEAD", "OPTIONS"].includes(init.method.toUpperCase()) &&
+    csrfToken
+  ) {
+    headers.set("X-CSRF-Token", csrfToken);
+  }
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, init);
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+    });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") throw error;
     throw new Error(
@@ -37,6 +53,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && csrfToken) {
+      csrfToken = null;
+      window.dispatchEvent(new Event("nexora:unauthorized"));
+    }
     let message = `The NEXORA API returned an error (${response.status}).`;
     let code: string | undefined;
     try {
@@ -52,6 +72,46 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(message, response.status, code);
   }
   return (await response.json()) as T;
+}
+
+export async function register(email: string, password: string): Promise<AuthSession> {
+  const session = await requestJson<AuthSession>("/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  csrfToken = session.csrf_token;
+  return session;
+}
+
+export async function login(email: string, password: string): Promise<AuthSession> {
+  const session = await requestJson<AuthSession>("/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  csrfToken = session.csrf_token;
+  return session;
+}
+
+export async function fetchCurrentUser(): Promise<AuthSession> {
+  const session = await requestJson<AuthSession>("/auth/me");
+  csrfToken = session.csrf_token;
+  return session;
+}
+
+export async function logout(): Promise<void> {
+  const headers = new Headers();
+  if (csrfToken) headers.set("X-CSRF-Token", csrfToken);
+  const response = await fetch(`${API_BASE_URL}/auth/logout`, {
+    method: "POST",
+    headers,
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new ApiError("Could not sign out. Please try again.", response.status);
+  }
+  csrfToken = null;
 }
 
 export async function fetchAgents(signal?: AbortSignal): Promise<AgentListResponse> {

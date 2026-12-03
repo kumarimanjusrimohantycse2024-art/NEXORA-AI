@@ -2,8 +2,7 @@
 
 One Intelligence. Many Minds. Infinite Possibilities.
 
-**Live Application:** Not publicly deployed. Public deployment is blocked until
-authentication and authorization protect the AI-consuming API.
+**Live Application:** Not deployed. No public URL is claimed.
 
 **GitHub Repository:** [kumarimanjusrimohantycse2024-art/NEXORA-AI](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI)
 
@@ -13,21 +12,24 @@ authentication and authorization protect the AI-consuming API.
 NEXORA AI is a local-first AI workspace built around Nexus, a central
 orchestrator that plans missions and routes bounded work to specialist agent
 profiles. It includes a React client, FastAPI service, Gemini provider adapter,
-persistent missions and conversations, and a shared model gateway.
+persistent missions and conversations, and a shared model gateway. Account
+authentication and database-enforced ownership isolate each user's existing
+missions, conversations, messages, and usage.
 
 ## Current availability
 
-This repository is **not deployed as a public application**. The API currently
-has no authentication, authorization, user/workspace ownership, or data
-isolation. Its mission and conversation endpoints can consume the configured
-model quota. CORS does not authenticate callers, so publishing this backend
-would expose an unrestricted AI API. Do not deploy it publicly until a real
-identity and authorization boundary is implemented and configured.
+This repository is **not deployed as a public application**. The application
+now requires an account for all API routes except the basic health check.
+Passwords are hashed with Argon2id, session tokens are stored only as hashes,
+write requests require a CSRF token, and data queries are scoped to the
+authenticated account. Registration/login throttles and per-user daily model
+budgets are enforced by the backend.
 
-No live frontend or backend URL is claimed. No hosted database or production
-environment has been configured. Local Gemini requests have been verified with
-the configured account, but provider availability depends on the account and
-its selected model.
+No live frontend or backend URL is claimed. No hosted services, production
+database, or production secrets have been configured. Local registration,
+login, ownership isolation, and model-budget behavior are covered by automated
+tests. A real production Gemini response and hosted deployment still require
+provider/hosting account configuration and verification.
 
 ## Product capabilities
 
@@ -65,7 +67,8 @@ its selected model.
 
 ```mermaid
 flowchart LR
-    Browser[React + TypeScript frontend] -->|HTTP JSON| API[FastAPI routers]
+    Browser[React + TypeScript frontend] -->|HttpOnly session + CSRF| API[FastAPI routers]
+    API --> Auth[Argon2id accounts and opaque sessions]
     API --> Nexus[Nexus orchestrator]
     Nexus --> Planner[Intent, agent selection, task planning]
     Planner --> Executor[Bounded shared execution engine]
@@ -74,7 +77,7 @@ flowchart LR
     Nexus --> Gateway
     Gateway --> Gemini[Google Gemini via google-genai]
     Gateway --> Compatible[OpenAI-compatible provider]
-    API --> Store[SQLAlchemy mission and conversation store]
+    API --> Store[SQLAlchemy owner-scoped store]
     Executor --> Store
     Store --> SQLite[(SQLite local)]
     Store -. optional driver .-> PostgreSQL[(PostgreSQL)]
@@ -93,7 +96,7 @@ details.
 ## Technology
 
 - Frontend: React 18, TypeScript, Vite, Tailwind CSS, Framer Motion, Lucide
-- Backend: Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x, Alembic
+- Backend: Python 3.11+, FastAPI, Pydantic, SQLAlchemy 2.x, Alembic, Argon2id via `pwdlib`
 - Models: official Google `google-genai` SDK; optional OpenAI-compatible adapter
 - Database: SQLite locally; PostgreSQL driver available as an optional extra
 - Tests/build: pytest, TypeScript compiler, Vite production build
@@ -145,7 +148,11 @@ python -m uvicorn app.main:app --app-dir backend --reload
 
 The application also applies Alembic migrations at startup before mission
 recovery. Relative SQLite database paths and the root `.env` are resolved
-independently of the current directory. The local API is at
+independently of the current directory. On first run, register an account in
+the frontend. Existing records from before account ownership was added are
+preserved with no owner and are deliberately not exposed to newly registered
+accounts. Arrange an explicit safe transfer before relying on those records.
+The local API is at
 `http://127.0.0.1:8000`; local OpenAPI documentation is at
 `http://127.0.0.1:8000/docs`.
 
@@ -187,6 +194,18 @@ must never be added to `VITE_*` variables or frontend source.
 | `NEXORA_MAX_MODEL_CALLS_PER_MISSION` | Model call budget per mission. |
 | `NEXORA_MAX_MODEL_TOKENS_PER_MISSION` | Token budget per mission. |
 | `NEXORA_MAX_MODEL_OUTPUT_TOKENS` | Maximum output tokens per model call. |
+| `NEXORA_ENVIRONMENT` | `development` or `production`; production requires HTTPS cookies, HTTPS CORS origins, and PostgreSQL. |
+| `NEXORA_AUTH_COOKIE_SECURE` | Set to `true` in production. |
+| `NEXORA_AUTH_COOKIE_SAMESITE` | `lax`, `strict`, or `none`; `none` requires secure cookies. |
+| `NEXORA_AUTH_SESSION_TTL_SECONDS` | Session lifetime, bounded to 15 minutes–30 days. |
+| `NEXORA_MAX_MODEL_CALLS_PER_USER_PER_DAY` | Per-account rolling daily model-call budget. |
+| `NEXORA_MAX_MODEL_TOKENS_PER_USER_PER_DAY` | Per-account rolling daily token budget. |
+| `NEXORA_MAX_REGISTRATION_PER_IP_PER_HOUR` | Registration attempts permitted per IP window. |
+| `NEXORA_MAX_LOGIN_ATTEMPTS_PER_EMAIL_IP_PER_15MIN` | Login attempts permitted per email/IP window. |
+| `NEXORA_MAX_REQUEST_BODY_BYTES` | Maximum API write body size, enforced for both declared and streamed bodies. |
+| `NEXORA_DATABASE_POOL_SIZE` | PostgreSQL connection pool size. |
+| `NEXORA_DATABASE_MAX_OVERFLOW` | Maximum overflow connections beyond the pool. |
+| `NEXORA_BACKEND_ORIGIN` | Cloudflare Pages Function runtime origin for the FastAPI service; keep this server-side, not in a `VITE_*` variable. |
 | `VITE_API_BASE_URL` | Frontend API base URL; this is public configuration, never a secret. |
 
 To make a manual live Gemini connectivity request, run
@@ -198,18 +217,52 @@ consumes provider quota and prints a sanitized result.
 Missions, tasks, agent messages, conversations, conversation messages, usage,
 and execution events are persisted through SQLAlchemy. SQLite is the local
 default; PostgreSQL support requires `python -m pip install -e ".[postgres]"`
-and a configured PostgreSQL URL. Alembic migrations are applied with
+and a configured PostgreSQL URL. Plain `postgresql://` URLs are normalized to
+the installed psycopg 3 driver. Alembic migrations are applied with
 `alembic upgrade head` and automatically at application startup. Never deploy
 SQLite to an ephemeral host filesystem.
+
+## Deployment configuration
+
+Deployment has **not** been performed. `render.yaml` describes a free Render
+Python web service, and `frontend/functions/api/[[path]].ts` proxies `/api/*`
+through Cloudflare Pages so the browser session remains same-origin. For a
+Cloudflare Pages project, use `frontend` as the root directory, `npm run build`
+as the build command, and `dist` as the output directory. Set the Pages
+Function runtime variable `NEXORA_BACKEND_ORIGIN` to the HTTPS origin of the
+backend. The Pages origin must be entered as the backend's exact
+`NEXORA_CORS_ORIGINS` JSON list.
+
+The backend blueprint intentionally asks for `NEXORA_DATABASE_URL`,
+`NEXORA_CORS_ORIGINS`, `NEXORA_GEMINI_API_KEY`, and `NEXORA_GEMINI_MODEL` as
+hosting-managed values; never commit them or put them in frontend build
+variables. Use a PostgreSQL connection URL from a persistent database provider.
+The configured startup applies Alembic migrations before mission recovery.
+Take and verify a database backup before any production migration.
+
+Free plans have material limits and are not an uptime or backup guarantee.
+Render documents that free web services sleep after 15 minutes idle, can take
+about a minute to wake, use ephemeral filesystems, and that free Render
+PostgreSQL expires after 30 days; therefore the blueprint does not create a
+Render database. Neon currently lists a 1 GB per-project storage cap and 100
+compute-hours per month on its Free plan, with compute scaling to zero after
+five idle minutes. Verify current provider terms and arrange tested backups
+before storing irreplaceable data. References:
+[Render free-instance limits](https://render.com/docs/free) and
+[Neon Free plan quotas](https://neon.com/faqs/free-plan-limits-and-quotas).
 
 ## API
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/health` | Service health. |
-| GET | `/api/agents` | List configured agent profiles. |
-| GET | `/api/agents/{agent_id}` | Get one profile. |
-| POST | `/api/missions/plan` | Plan a goal; optional `agent_ids` selects two to four specialists. |
+| POST | `/api/auth/register` | Register and start an account session. |
+| POST | `/api/auth/login` | Start an account session. |
+| GET | `/api/auth/me` | Return the current authenticated account. |
+| POST | `/api/auth/logout` | Revoke the current session. |
+| GET | `/api/health` | Basic service and database health; public. |
+| GET | `/api/agents` | List configured agent profiles; authentication required. |
+| GET | `/api/agents/{agent_id}` | Get one profile; authentication required. |
+| POST | `/api/missions/plan` | Plan a goal; optional `agent_ids` selects two to four specialists; authentication required. |
 | POST | `/api/missions/{mission_id}/execute` | Start bounded mission execution. |
 | GET | `/api/missions` | List persisted missions. |
 | GET | `/api/missions/{mission_id}` | Get mission plan and results. |
@@ -217,37 +270,39 @@ SQLite to an ephemeral host filesystem.
 | POST | `/api/missions/{mission_id}/cancel` | Cancel pending or running work. |
 | GET, POST | `/api/conversations` | List or create conversations. |
 | GET, POST | `/api/conversations/{id}/messages` | Read history or submit a turn. |
-| GET | `/api/orchestrator/status` | Provider configuration and execution limits. |
-| GET | `/api/usage` | Installation-wide usage totals. |
+| GET | `/api/orchestrator/status` | Provider configuration and execution limits; authentication required. |
+| GET | `/api/usage` | Usage totals for the authenticated account. |
 
-All API routes currently lack authentication and ownership checks. Local
-OpenAPI documentation is available at `http://127.0.0.1:8000/docs`; no public
-API URL exists.
+All application routes except `/api/health` require a valid session. Authenticated
+write requests require the session's CSRF token and an allowed `Origin`.
+Production disables OpenAPI and ReDoc. Local OpenAPI documentation is available
+at `http://127.0.0.1:8000/docs`; no public API URL exists.
 
 ## Security and deployment status
 
-**Public deployment is intentionally blocked.** The current backend exposes
-mission, conversation, usage, and provider operations without authentication
-or authorization. CORS only controls browser origins and does not prevent
-direct API calls. Do not deploy this API to Render or any public host until
-every AI-consuming endpoint has an authenticated identity, authorization
-checks, and abuse/rate controls. Do not put a shared API token in the static
-frontend; browser-delivered secrets are public.
+Authentication and ownership checks are implemented, but deployment is not
+configured or verified. Production requires HTTPS, a persistent PostgreSQL
+database, a hosting-managed session configuration, exact frontend CORS origins,
+server-side provider credentials, migration execution, backups, and monitoring.
+The static frontend must not contain provider keys or shared API tokens.
+Production also requires a same-origin/same-site API route (for example, an
+authenticated reverse proxy) so browsers can reliably send the HttpOnly
+session cookie. No hosted database, frontend, or backend URL currently exists.
 
-For production, also configure a persistent PostgreSQL database, server-side
-provider credentials, production CORS origins, migration execution, monitoring,
-and backups. No Cloudflare Pages or Render deployment, production database, or
-live application URL has been configured or verified. The current repository
-does not claim public deployment readiness.
+The additive ownership migration preserves pre-existing records but leaves
+their `user_id` null. New accounts cannot access those records; do not assign
+them automatically on a public service. This release has no email verification,
+password reset, or account recovery flow, and does not yet implement document
+uploads, Knowledge Vault storage, or user settings persistence.
 
 ## Verification
 
 ```powershell
 # From repository root
 python -m pytest backend\tests
-python -m compileall -q backend\app
-alembic upgrade head
-alembic check
+python -m compileall -q backend\app backend\tests
+python -m alembic upgrade head
+python -m alembic check
 
 # Frontend
 Set-Location frontend

@@ -7,6 +7,10 @@ from app.core.config import PROJECT_ROOT
 
 def resolve_database_url(database_url: str) -> str:
     url = make_url(database_url)
+    if url.drivername == "postgresql":
+        return url.set(drivername="postgresql+psycopg").render_as_string(
+            hide_password=False
+        )
     if url.get_backend_name() != "sqlite" or not url.database:
         return database_url
 

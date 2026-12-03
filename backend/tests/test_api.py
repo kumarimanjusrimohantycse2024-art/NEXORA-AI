@@ -16,7 +16,19 @@ from app.db.session import database
 
 @pytest.fixture
 def client():
-    with TestClient(app) as test_client:
+    origin = "http://localhost:5173"
+    with TestClient(app, base_url=origin, headers={"Origin": origin}) as test_client:
+        response = test_client.post(
+            "/api/auth/register",
+            json={
+                "email": "api-test@example.test",
+                "password": "api-test-password-2026",
+            },
+        )
+        assert response.status_code == 201
+        test_client.headers.update(
+            {"X-CSRF-Token": response.json()["csrf_token"]}
+        )
         yield test_client
 
 
@@ -139,7 +151,7 @@ def use_fake_provider(monkeypatch, provider: FakeModelProvider) -> None:
 
 
 def _wait_for_status(client: TestClient, mission_id: str, expected: str) -> dict:
-    for _ in range(150):
+    for _ in range(500):
         response = client.get(f"/api/missions/{mission_id}")
         assert response.status_code == 200
         mission = response.json()

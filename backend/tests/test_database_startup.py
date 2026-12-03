@@ -1,12 +1,16 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 
 from app import main
 from app.core.config import PROJECT_ROOT, Settings
 from app.db.migration_runner import MigrationError, upgrade_database
+from app.db.models import ConversationMessageRecord, ConversationRecord, MissionRecord
 from app.db.session import Database
 from app.db.urls import resolve_database_url
 from app.schemas.mission import Mission
@@ -130,3 +134,102 @@ def test_repeated_alembic_upgrade_preserves_existing_mission_records(
     assert restored_mission.goal == mission.goal
     assert restored_messages[0].content == "Keep this conversation message."
     reopened.dispose()
+
+
+def test_auth_migration_preserves_legacy_rows_without_assigning_an_owner(
+    tmp_path,
+) -> None:
+    database_path = tmp_path / "legacy-auth.sqlite3"
+    settings = Settings(database_url=f"sqlite:///{database_path.as_posix()}")
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["nexora_database_url"] = resolve_database_url(
+        settings.database_url
+    )
+    command.upgrade(config, "f36fcbf7997d")
+
+    legacy_database = Database(settings.database_url)
+    created_at = datetime.now(UTC).isoformat()
+    with legacy_database.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO conversations "
+                "(id, title, status, workspace_id, created_at, updated_at) "
+                "VALUES (:id, :title, :status, :workspace_id, :created_at, :updated_at)"
+            ),
+            {
+                "id": "legacy-conversation",
+                "title": "Keep this legacy conversation",
+                "status": "active",
+                "workspace_id": None,
+                "created_at": created_at,
+                "updated_at": created_at,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO missions "
+                "(id, conversation_id, goal, status, intent_json, requirements_json, "
+                "selected_agents_json, dependencies_json, progress, execution_mode, "
+                "planning_mode, result_json, errors_json, workspace_id, created_at, updated_at) "
+                "VALUES (:id, :conversation_id, :goal, :status, :intent_json, "
+                ":requirements_json, :selected_agents_json, :dependencies_json, :progress, "
+                ":execution_mode, :planning_mode, :result_json, :errors_json, :workspace_id, "
+                ":created_at, :updated_at)"
+            ),
+            {
+                "id": "legacy-mission",
+                "conversation_id": "legacy-conversation",
+                "goal": "Preserve the old mission",
+                "status": "completed",
+                "intent_json": "{}",
+                "requirements_json": "[]",
+                "selected_agents_json": "[]",
+                "dependencies_json": "[]",
+                "progress": 100.0,
+                "execution_mode": "provider",
+                "planning_mode": "provider",
+                "result_json": "{}",
+                "errors_json": "[]",
+                "workspace_id": None,
+                "created_at": created_at,
+                "updated_at": created_at,
+            },
+        )
+        connection.execute(
+            text(
+                "INSERT INTO conversation_messages "
+                "(id, conversation_id, mission_id, role, agent_id, content, status, "
+                "error_code, created_at, updated_at) "
+                "VALUES (:id, :conversation_id, :mission_id, :role, :agent_id, :content, "
+                ":status, :error_code, :created_at, :updated_at)"
+            ),
+            {
+                "id": "legacy-message",
+                "conversation_id": "legacy-conversation",
+                "mission_id": "legacy-mission",
+                "role": "user",
+                "agent_id": None,
+                "content": "Preserve this private history.",
+                "status": "completed",
+                "error_code": None,
+                "created_at": created_at,
+                "updated_at": created_at,
+            },
+        )
+    legacy_database.dispose()
+
+    upgrade_database(settings)
+
+    migrated_database = Database(settings.database_url)
+    with migrated_database.session_factory() as session:
+        conversation = session.get(ConversationRecord, "legacy-conversation")
+        mission = session.get(MissionRecord, "legacy-mission")
+        message = session.get(ConversationMessageRecord, "legacy-message")
+        assert conversation is not None
+        assert conversation.user_id is None
+        assert mission is not None
+        assert mission.user_id is None
+        assert message is not None
+        assert message.content == "Preserve this private history."
+        assert session.scalar(select(MissionRecord.id)) == "legacy-mission"
+    migrated_database.dispose()
