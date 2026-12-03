@@ -22,11 +22,11 @@ missions, conversations, messages, and usage.
 ## Current availability
 
 The frontend is publicly available, but the complete application is **not
-deployed**: its backend/API is not connected. A live probe confirmed
-`GET /api/health` currently returns the frontend HTML and
-`POST /api/auth/register` returns an empty `405`, rather than reaching FastAPI.
-The source now includes a same-origin Cloudflare Worker API proxy; that Worker
-configuration must still be deployed and its backend origin configured.
+deployed**: the Worker now routes `/api/*` requests through its API proxy, but
+the FastAPI backend origin is not configured. A live probe confirmed
+`GET /api/health` returns JSON `503 backend_not_configured`; signup therefore
+cannot reach FastAPI yet. The Worker no longer returns the static-site `405`
+for API routes.
 
 The backend requires an account for all API routes except the basic health check.
 Passwords are hashed with Argon2id, session tokens are stored only as hashes,
@@ -34,8 +34,9 @@ write requests require a CSRF token, and data queries are scoped to the
 authenticated account. Registration/login throttles and per-user daily model
 budgets are enforced by the backend.
 
-The frontend URL above is live. No hosted backend, production database, or
-production secrets have been configured. Local registration,
+The frontend URL above is live. No hosted backend or production database has
+been configured. The Cloudflare GitHub Actions workflow is present, but its
+required deployment secrets have not yet been added. Local registration,
 login, ownership isolation, and model-budget behavior are covered by automated
 tests. A real production Gemini response and hosted deployment still require
 provider/hosting account configuration and verification.
