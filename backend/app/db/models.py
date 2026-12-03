@@ -6,6 +6,7 @@ from sqlalchemy import (
     JSON,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -62,7 +63,7 @@ class MissionRecord(Base):
     requirements_json: Mapped[list[str]] = mapped_column(JSON)
     selected_agents_json: Mapped[list[str]] = mapped_column(JSON)
     dependencies_json: Mapped[list[dict[str, str]]] = mapped_column(JSON)
-    progress: Mapped[float] = mapped_column(default=0)
+    progress: Mapped[float] = mapped_column(Float, default=0)
     execution_mode: Mapped[str] = mapped_column(String(24), default="not_started")
     planning_mode: Mapped[str] = mapped_column(String(24), default="rules")
     result_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
