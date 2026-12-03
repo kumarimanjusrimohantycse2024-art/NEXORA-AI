@@ -255,14 +255,13 @@ the frontend is later hosted on Pages.
 
 The [Deploy Cloudflare Worker workflow](.github/workflows/deploy-worker.yml)
 runs on relevant pushes to `main`. It installs dependencies, builds and
-type-checks the frontend and Worker, then deploys with Cloudflare's official
-Wrangler action. Repository **Settings → Secrets and variables → Actions**
-must contain the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets and
-the `NEXORA_BACKEND_ORIGIN` variable set to the HTTPS origin of the Render API.
-Scope the token to the account and Workers deployment permissions only. The
-workflow fails clearly rather than reporting a deployment when a value is
-missing. The backend origin is a server-side Worker variable, not a `VITE_*`
-frontend setting.
+type-checks the frontend and Worker, deploys with Cloudflare's official
+Wrangler action, then smoke-tests the live API health route. Repository
+**Settings → Secrets and variables → Actions** must contain the
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Scope the token to
+the account and Workers deployment permissions only. The non-secret backend
+origin is configured in `frontend/wrangler.jsonc`; it is a server-side Worker
+variable, not a `VITE_*` frontend setting.
 
 For a manual Worker deployment, from `frontend`, run `npm ci`, `npm run build`,
 and `npx wrangler deploy`. Set `NEXORA_BACKEND_ORIGIN` in Cloudflare Workers
