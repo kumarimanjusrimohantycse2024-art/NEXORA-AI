@@ -22,6 +22,7 @@ dist/
 *.tsbuildinfo
 frontend/vite.config.js
 frontend/vite.config.d.ts
+.wrangler/
 
 # Editors and OS
 .vscode/*

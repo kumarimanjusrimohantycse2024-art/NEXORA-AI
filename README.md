@@ -2,7 +2,10 @@
 
 One Intelligence. Many Minds. Infinite Possibilities.
 
-**Live Application:** Not deployed. No public URL is claimed.
+**Live Frontend:** [nexora-ai.kumarimanjusrimohantycse2024.workers.dev](https://nexora-ai.kumarimanjusrimohantycse2024.workers.dev)
+
+**Backend/API:** Not connected yet. Signup currently fails because the deployed
+Worker serves static assets but does not yet route `/api/*` to FastAPI.
 
 **GitHub Repository:** [kumarimanjusrimohantycse2024-art/NEXORA-AI](https://github.com/kumarimanjusrimohantycse2024-art/NEXORA-AI)
 
@@ -18,15 +21,21 @@ missions, conversations, messages, and usage.
 
 ## Current availability
 
-This repository is **not deployed as a public application**. The application
-now requires an account for all API routes except the basic health check.
+The frontend is publicly available, but the complete application is **not
+deployed**: its backend/API is not connected. A live probe confirmed
+`GET /api/health` currently returns the frontend HTML and
+`POST /api/auth/register` returns an empty `405`, rather than reaching FastAPI.
+The source now includes a same-origin Cloudflare Worker API proxy; that Worker
+configuration must still be deployed and its backend origin configured.
+
+The backend requires an account for all API routes except the basic health check.
 Passwords are hashed with Argon2id, session tokens are stored only as hashes,
 write requests require a CSRF token, and data queries are scoped to the
 authenticated account. Registration/login throttles and per-user daily model
 budgets are enforced by the backend.
 
-No live frontend or backend URL is claimed. No hosted services, production
-database, or production secrets have been configured. Local registration,
+The frontend URL above is live. No hosted backend, production database, or
+production secrets have been configured. Local registration,
 login, ownership isolation, and model-budget behavior are covered by automated
 tests. A real production Gemini response and hosted deployment still require
 provider/hosting account configuration and verification.
@@ -224,14 +233,20 @@ SQLite to an ephemeral host filesystem.
 
 ## Deployment configuration
 
-Deployment has **not** been performed. `render.yaml` describes a free Render
-Python web service, and `frontend/functions/api/[[path]].ts` proxies `/api/*`
-through Cloudflare Pages so the browser session remains same-origin. For a
-Cloudflare Pages project, use `frontend` as the root directory, `npm run build`
-as the build command, and `dist` as the output directory. Set the Pages
-Function runtime variable `NEXORA_BACKEND_ORIGIN` to the HTTPS origin of the
-backend. The Pages origin must be entered as the backend's exact
-`NEXORA_CORS_ORIGINS` JSON list.
+Deployment is not complete. `render.yaml` describes a free Render Python web
+service. `frontend/wrangler.jsonc` configures the existing `nexora-ai`
+Cloudflare Worker to serve Vite assets and run the Worker handler first for
+`/api/*`; `frontend/worker/index.ts` proxies those requests to FastAPI so the
+browser session stays same-origin. `frontend/functions/api/[[path]].ts` keeps
+the equivalent proxy available if the frontend is later hosted on Pages.
+
+To deploy the existing Worker from `frontend`, build with `npm ci` and
+`npm run build`, then deploy `npx wrangler deploy`. Configure
+`NEXORA_BACKEND_ORIGIN` in Cloudflare Workers **Settings → Variables and
+Secrets** as the HTTPS origin of the Render service. Do not define it as a
+`VITE_*` build variable. Set the backend's `NEXORA_CORS_ORIGINS` to the exact
+frontend origin:
+`["https://nexora-ai.kumarimanjusrimohantycse2024.workers.dev"]`.
 
 The backend blueprint intentionally asks for `NEXORA_DATABASE_URL`,
 `NEXORA_CORS_ORIGINS`, `NEXORA_GEMINI_API_KEY`, and `NEXORA_GEMINI_MODEL` as
