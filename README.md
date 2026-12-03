@@ -33,12 +33,19 @@ Live checks on 2026-12-03 confirmed:
 - CORS preflight from the frontend origin returns HTTP 200.
 - An unauthenticated request to `/api/agents` returns HTTP 401.
 - An intentionally incomplete registration body returns HTTP 422 with required
-  field validation; no production account was created during verification.
+  field validation.
+- The user confirmed live signup succeeded; an authenticated session check
+  returned HTTP 200.
+- A Gemini-backed conversation mission completed through Nexus and Echo using
+  `gemini-3.5-flash-lite`. A separate two-agent council mission completed with
+  Atlas and Echo (2/2 subtasks; 3 result-sharing handoffs). The smoke-test
+  records remain in that signed-in user's workspace.
 
-The previous static-site API `405` is resolved. A valid production signup/login,
-Gemini generation, and mission execution have not been tested with a real
-account. The automated backend suite covers the local authentication and
-ownership flows.
+The previous static-site API `405` is resolved. Live signup/session creation,
+one real Gemini response, and provider-backed mission execution are verified.
+Separate login/logout flows and cross-account isolation have not been tested
+live; the automated backend suite covers those authentication and ownership
+flows.
 
 The backend requires an account for all API routes except the basic health check.
 Passwords are hashed with Argon2id, session tokens are stored only as hashes,
@@ -46,10 +53,9 @@ write requests require a CSRF token, and data queries are scoped to the
 authenticated account. Registration/login throttles and per-user daily model
 budgets are enforced by the backend.
 
-Production uses a PostgreSQL connection configured in Render; the provider
-identity and persistence across a service restart have not been independently
-verified. A real production Gemini response and complete authenticated
-mission flow remain unverified.
+Production uses a PostgreSQL connection configured in Render, and its health
+query succeeds. The specific database host identity and persistence across a
+service restart have not been independently verified.
 
 ## Product capabilities
 
@@ -328,11 +334,11 @@ listed at the top of this README.
 Authentication and ownership checks are implemented. The live health route
 verifies a database connection, CORS preflight succeeds for the frontend
 origin, and private routes reject unauthenticated requests. The proxy keeps
-session requests same-origin. A valid live signup/login, Gemini response,
-mission, and persistence across a service restart have not been independently
-verified; no disposable production account was created for these checks.
-Provider credentials remain backend-only and are configured through Render,
-not frontend build variables.
+session requests same-origin. Signup and an authenticated session were
+verified; one Gemini-backed mission and one two-agent handoff mission completed.
+Separate login/logout, cross-user access attempts, and persistence across a
+service restart have not been tested live. Provider credentials remain
+backend-only and are configured through Render, not frontend build variables.
 
 The additive ownership migration preserves pre-existing records but leaves
 their `user_id` null. New accounts cannot access those records; do not assign
