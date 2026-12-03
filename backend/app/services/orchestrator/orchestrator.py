@@ -51,7 +51,17 @@ class MissionOrchestrator:
         *,
         conversation_id: str | None = None,
         requested_agent_id: str | None = None,
+        requested_agent_ids: list[str] | None = None,
     ) -> Mission:
+        if requested_agent_ids is not None and (
+            not 2 <= len(requested_agent_ids) <= 4
+            or len(set(requested_agent_ids)) != len(requested_agent_ids)
+            or any(
+                agent_id == "nexus" or self._registry.get_agent(agent_id) is None
+                for agent_id in requested_agent_ids
+            )
+        ):
+            raise ValueError("invalid_council_agents")
         if requested_agent_id and requested_agent_id != "nexus":
             if self._registry.get_agent(requested_agent_id) is None:
                 raise ValueError("requested_agent_not_found")
@@ -72,6 +82,7 @@ class MissionOrchestrator:
         self._store.create(mission)
 
         planning_mode = "rules"
+        rule_intent = self._classifier.classify(goal)
         try:
             if self._gateway and self._providers.provider_status == "configured":
                 try:
@@ -80,15 +91,21 @@ class MissionOrchestrator:
                         conversation_id=conversation_id,
                         goal=goal,
                     )
+                    intent = self._ground_provider_intent(intent, rule_intent)
                     planning_mode = "provider"
                 except ModelGatewayError as error:
                     if error.code != "provider_not_configured":
                         raise
-                    intent = self._classifier.classify(goal)
+                    intent = rule_intent
             else:
-                intent = self._classifier.classify(goal)
+                intent = rule_intent
 
-            if requested_agent_id and requested_agent_id != "nexus":
+            if requested_agent_ids:
+                selected = [
+                    self._registry.get_agent(agent_id)
+                    for agent_id in requested_agent_ids
+                ]
+            elif requested_agent_id and requested_agent_id != "nexus":
                 selected = [self._registry.get_agent(requested_agent_id)]
             else:
                 should_review = (
@@ -125,6 +142,7 @@ class MissionOrchestrator:
                 goal,
                 intent,
                 selected_agents,
+                collaborative=bool(requested_agent_ids),
             )
             if len(subtasks) > self._max_steps:
                 raise RuntimeError("execution_step_limit_exceeded")
@@ -280,3 +298,25 @@ class MissionOrchestrator:
         if isinstance(error, RuntimeError) and str(error):
             return str(error)[:1000]
         return f"{type(error).__name__} during mission planning."
+
+    @staticmethod
+    def _ground_provider_intent(
+        provider_intent: IntentAnalysis,
+        rule_intent: IntentAnalysis,
+    ) -> IntentAnalysis:
+        if rule_intent.category == "general":
+            return provider_intent
+        requirements = (
+            provider_intent.extracted_requirements
+            if set(provider_intent.detected_categories)
+            == set(rule_intent.detected_categories)
+            else rule_intent.extracted_requirements
+        )
+        return provider_intent.model_copy(
+            update={
+                "category": rule_intent.category,
+                "detected_categories": rule_intent.detected_categories,
+                "required_capabilities": rule_intent.required_capabilities,
+                "extracted_requirements": requirements,
+            }
+        )

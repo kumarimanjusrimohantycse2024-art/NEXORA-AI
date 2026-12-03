@@ -4,13 +4,20 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.core.config import get_settings
+from app.db.urls import resolve_database_url
 import app.db.models as _models
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
+database_url = config.attributes.get("nexora_database_url")
+if not isinstance(database_url, str):
+    database_url = get_settings().database_url
+config.set_main_option(
+    "sqlalchemy.url",
+    resolve_database_url(database_url).replace("%", "%%"),
+)
 target_metadata = _models.Base.metadata
 
 

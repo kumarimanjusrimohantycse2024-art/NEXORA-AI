@@ -243,6 +243,21 @@ class ExecutionEngine:
             message_type="result_sharing",
             content=result.content,
         )
+        latest = self._store.get(mission_id)
+        if latest is not None and latest.status == "executing":
+            for dependent in latest.subtasks:
+                if (
+                    subtask.id in dependent.dependencies
+                    and dependent.status == "pending"
+                    and dependent.agent_id != subtask.agent_id
+                ):
+                    self._store.add_message(
+                        mission_id,
+                        sender_agent=subtask.agent_id,
+                        recipient_agent=dependent.agent_id,
+                        message_type="result_sharing",
+                        content=result.content,
+                    )
 
     @staticmethod
     def _safe_error(error: Exception) -> str:

@@ -62,11 +62,11 @@ export function fetchMissions(signal?: AbortSignal): Promise<MissionListResponse
   return requestJson<MissionListResponse>("/missions", { signal });
 }
 
-export function planMission(goal: string): Promise<Mission> {
+export function planMission(goal: string, agentIds: string[] = []): Promise<Mission> {
   return requestJson<Mission>("/missions/plan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ goal }),
+    body: JSON.stringify(agentIds.length ? { goal, agent_ids: agentIds } : { goal }),
   });
 }
 

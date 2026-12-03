@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.orchestrator import IntentAnalysis
 
@@ -31,6 +31,15 @@ class MissionPlanRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     goal: str = Field(min_length=8, max_length=4000)
+    agent_ids: list[str] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_agent_ids(self) -> "MissionPlanRequest":
+        if self.agent_ids and len(self.agent_ids) < 2:
+            raise ValueError("Select between two and four specialists for a council.")
+        if len(set(self.agent_ids)) != len(self.agent_ids):
+            raise ValueError("Council specialist IDs must be unique.")
+        return self
 
 
 class AgentTaskResult(BaseModel):

@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.router import api_router
 from app.core.config import get_settings
+from app.db.migration_runner import upgrade_database
 from app.services.runtime import mission_store
 
 settings = get_settings()
@@ -12,6 +13,7 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    upgrade_database()
     mission_store.recover_interrupted_missions()
     yield
 

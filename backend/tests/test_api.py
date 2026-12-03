@@ -29,10 +29,12 @@ class FakeModelProvider:
         invalid_agent_response: bool = False,
         fail_agent: bool = False,
         delay: float = 0.01,
+        intent_override: dict | None = None,
     ) -> None:
         self.invalid_agent_response = invalid_agent_response
         self.fail_agent = fail_agent
         self.delay = delay
+        self.intent_override = intent_override
         self.calls = []
         self.agent_inputs = []
         self.active = 0
@@ -46,7 +48,9 @@ class FakeModelProvider:
         self.active -= 1
         schema_name = (request.response_schema or {}).get("title")
         if schema_name == "IntentAnalysis":
-            result = self._intent(json.loads(request.messages[-1].content)["user_goal"])
+            result = self.intent_override or self._intent(
+                json.loads(request.messages[-1].content)["user_goal"]
+            )
         elif schema_name == "AgentStructuredResponse":
             if self.fail_agent:
                 raise ProviderError("private provider details are not exposed")
@@ -227,6 +231,118 @@ def test_complex_coding_plan_adds_dependent_sentinel_review(client: TestClient) 
     assert mission["subtasks"][1]["dependencies"] == ["task-1-cipher"]
 
 
+def test_provider_intent_is_grounded_by_explicit_learning_language(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    provider = FakeModelProvider(
+        intent_override={
+            "category": "creative",
+            "detected_categories": ["creative"],
+            "extracted_requirements": ["Create a creative response"],
+            "complexity": "low",
+            "required_capabilities": ["creative"],
+        }
+    )
+    use_fake_provider(monkeypatch, provider)
+    response = client.post(
+        "/api/missions/plan",
+        json={"goal": "Explain why sleep matters and give one practical tip."},
+    )
+    assert response.status_code == 201
+    mission = response.json()
+    assert mission["planning_mode"] == "provider"
+    assert mission["intent"]["category"] == "learning"
+    assert mission["selected_agents"] == ["sage"]
+
+
+def test_council_plan_validates_and_selects_registered_specialists(
+    client: TestClient,
+    monkeypatch,
+) -> None:
+    provider = FakeModelProvider()
+    use_fake_provider(monkeypatch, provider)
+    response = client.post(
+        "/api/missions/plan",
+        json={
+            "goal": "Compare the tradeoffs and produce a considered recommendation.",
+            "agent_ids": ["atlas", "nova", "sentinel"],
+        },
+    )
+    assert response.status_code == 201
+    mission = response.json()
+    assert mission["selected_agents"] == ["atlas", "nova", "sentinel"]
+    assert [task["agent_id"] for task in mission["subtasks"]] == [
+        "atlas",
+        "nova",
+        "sentinel",
+    ]
+    assert mission["subtasks"][0]["dependencies"] == []
+    assert mission["subtasks"][1]["dependencies"] == ["task-1-atlas"]
+    assert mission["subtasks"][2]["dependencies"] == [
+        "task-1-atlas",
+        "task-2-nova",
+    ]
+    assert client.post(f"/api/missions/{mission['id']}/execute").status_code == 202
+    completed = _wait_for_status(client, mission["id"], "completed")
+    assert completed["result"]["execution_mode"] == "provider"
+    nova_input = next(
+        item
+        for item in provider.agent_inputs
+        if item["assigned_subtask"]["title"].startswith("Nova")
+    )
+    sentinel_input = next(
+        item
+        for item in provider.agent_inputs
+        if item["assigned_subtask"]["title"].startswith("Sentinel")
+    )
+    assert [item["agent_id"] for item in nova_input["upstream_agent_results"]] == [
+        "atlas"
+    ]
+    assert [item["agent_id"] for item in sentinel_input["upstream_agent_results"]] == [
+        "atlas",
+        "nova",
+    ]
+    messages = client.get(f"/api/missions/{mission['id']}/messages").json()["messages"]
+    assert {
+        (message["sender_agent"], message["recipient_agent"])
+        for message in messages
+        if message["message_type"] == "result_sharing"
+    } >= {
+        ("atlas", "nova"),
+        ("atlas", "sentinel"),
+        ("nova", "sentinel"),
+    }
+    assert next(
+        message["content"]
+        for message in messages
+        if message["sender_agent"] == "atlas"
+        and message["recipient_agent"] == "nova"
+        and message["message_type"] == "result_sharing"
+    ) == "Model output for Atlas: research."
+    assert client.post(
+        "/api/missions/plan",
+        json={
+            "goal": "Compare several perspectives on this topic.",
+            "agent_ids": ["nexus", "atlas"],
+        },
+    ).status_code == 422
+    assert client.post(
+        "/api/missions/plan",
+        json={
+            "goal": "Compare several perspectives on this topic.",
+            "agent_ids": ["atlas"],
+        },
+    ).status_code == 422
+    assert client.post(
+        "/api/missions/plan",
+        json={
+            "goal": "Compare several perspectives on this topic.",
+            "agent_ids": ["atlas", "atlas"],
+        },
+    ).status_code == 422
+
+
 @pytest.mark.parametrize(
     "payload",
     [{"goal": ""}, {"goal": "short"}, {"goal": "Please explain this clearly.", "extra": True}],
@@ -276,11 +392,22 @@ def test_model_planning_specialist_execution_synthesis_and_usage(
     assert all(task["result"]["execution_mode"] == "provider" for task in completed["subtasks"])
     nova_input = next(item for item in provider.agent_inputs if "Nova" in item["assigned_subtask"]["title"])
     assert nova_input["upstream_agent_results"][0]["agent_id"] == "atlas"
+    assert any(
+        "Do not claim sources, files, data, or learning materials were supplied"
+        in constraint
+        for constraint in nova_input["constraints"]
+    )
 
     messages = client.get(f"/api/missions/{planned['id']}/messages").json()["messages"]
     assert {message["message_type"] for message in messages} >= {
         "task_assignment", "result_sharing", "synthesis",
     }
+    assert any(
+        message["sender_agent"] == "atlas"
+        and message["recipient_agent"] == "nova"
+        and message["message_type"] == "result_sharing"
+        for message in messages
+    )
     usage = client.get("/api/usage").json()
     assert usage["total_calls"] == 4
     assert usage["completed_calls"] == 4

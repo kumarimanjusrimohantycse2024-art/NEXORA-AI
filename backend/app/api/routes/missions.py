@@ -6,6 +6,7 @@ from app.schemas.mission import (
     MissionMessagesResponse,
     MissionPlanRequest,
 )
+from app.services.agent_registry import agent_registry
 from app.services.mission_state import MissionNotFoundError, MissionStateConflict
 from app.services.runtime import mission_store, nexus
 
@@ -14,7 +15,23 @@ router = APIRouter(prefix="/missions", tags=["missions"])
 
 @router.post("/plan", response_model=Mission, status_code=status.HTTP_201_CREATED)
 async def plan_mission(request: MissionPlanRequest) -> Mission:
-    return await nexus.plan(request.goal)
+    invalid_agents = [
+        agent_id
+        for agent_id in request.agent_ids
+        if agent_id == "nexus" or agent_registry.get_agent(agent_id) is None
+    ]
+    if invalid_agents:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "invalid_council_agents",
+                "message": "Council participants must be registered specialist agents.",
+            },
+        )
+    return await nexus.plan(
+        request.goal,
+        requested_agent_ids=request.agent_ids or None,
+    )
 
 
 @router.get("", response_model=MissionListResponse)

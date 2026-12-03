@@ -4,11 +4,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import get_settings
+from app.db.urls import resolve_database_url
 
 
 class Database:
     def __init__(self, url: str | None = None) -> None:
-        self.url = url or get_settings().database_url
+        self.url = resolve_database_url(url or get_settings().database_url)
         engine_options: dict[str, object] = {"pool_pre_ping": True}
         if self.url.startswith("sqlite"):
             engine_options["connect_args"] = {"check_same_thread": False}

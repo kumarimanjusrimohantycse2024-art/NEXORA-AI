@@ -32,10 +32,18 @@ transparent local rule classifier can still create an initial plan. A
 configured provider failure or invalid model output fails planning instead of
 silently switching to heuristic output.
 
+When clear task-category language is present, the local classifier grounds the
+provider's category and capability selection so a model misclassification does
+not route an explicit learning, coding, or research request to an unrelated
+specialist. Provider-extracted details are retained when their categories
+agree with the explicit request.
+
 `AgentSelector` maps each required capability to the registered profiles.
 `TaskPlanner` produces ordered tasks and dependencies; research is a
-prerequisite to writing when both are requested. Explicit specialist chat turns
-are routed to the selected profile. Tasks carry mission context, recent
+prerequisite to writing when both are requested. A user-selected council is
+limited to two through four specialists, executes in order, and passes prior
+completed outputs to later participants. Explicit specialist chat turns are
+routed to the selected profile. Tasks carry mission context, recent
 conversation messages, and completed upstream outputs to dependent agents.
 
 ## Specialist execution and synthesis
@@ -55,8 +63,10 @@ claim is produced. Sentinel is selected for security/quality capabilities; it
 does not run external tools or tests.
 
 Agent activity messages represent assignments, progress, completion, result
-sharing, and errors recorded by this shared service. The profiles do not
-autonomously communicate or operate as separate processes.
+sharing, and errors recorded by this shared service. Council result-sharing
+messages identify the actual upstream specialist and downstream recipient; the
+shared execution service includes those outputs in downstream model requests.
+The profiles do not autonomously communicate or operate as separate processes.
 
 ## Persistent state
 
@@ -95,8 +105,9 @@ ownership is designed.
 
 ## Configuration and operational limits
 
-Settings use the `NEXORA_` environment prefix and read `.env` from the process
-working directory. Gemini uses `NEXORA_GEMINI_API_KEY` and
+Settings use the `NEXORA_` environment prefix and load the repository-root
+`.env` independently of the process working directory. Gemini uses
+`NEXORA_GEMINI_API_KEY` and
 `NEXORA_GEMINI_MODEL`; model names are account-configurable. The retained
 OpenAI-compatible adapter uses `NEXORA_MODEL_BASE_URL`, `NEXORA_MODEL_NAME`,
 and `NEXORA_MODEL_API_KEY`. `NEXORA_AGENT_MODELS` can override model names by

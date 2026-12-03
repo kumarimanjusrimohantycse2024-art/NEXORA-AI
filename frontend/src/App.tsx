@@ -265,7 +265,9 @@ function App() {
                 />
               )}
               {activeScreen === "Agent Messenger" && <AgentMessenger agents={agents} providerStatus={orchestratorStatus?.provider_status ?? "provider_not_configured"} />}
-              {activeScreen === "Creative Studio" && <CreativeStudio />}
+              {activeScreen === "Creative Studio" && (
+                <CreativeStudio providerStatus={orchestratorStatus?.provider_status ?? "provider_not_configured"} />
+              )}
               {activeScreen === "Knowledge Vault" && <KnowledgeVault />}
               {activeScreen === "Settings" && (
                 <SettingsScreen apiError={apiError} apiLoading={loadingAgents} status={orchestratorStatus} usage={usageSummary} onRetry={() => void loadAgents()} />
@@ -518,6 +520,7 @@ function MissionControl({
   onRefresh: (silent?: boolean) => Promise<void>;
 }) {
   const [goal, setGoal] = useState("");
+  const [councilAgentIds, setCouncilAgentIds] = useState<string[]>([]);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MissionMessage[]>([]);
   const [messagesError, setMessagesError] = useState<string | null>(null);
@@ -525,6 +528,16 @@ function MissionControl({
   const [submitting, setSubmitting] = useState(false);
   const selectedMission =
     missions.find((mission) => mission.id === selectedMissionId) ?? missions[0] ?? null;
+
+  const toggleCouncilAgent = (agentId: string) => {
+    setCouncilAgentIds((current) =>
+      current.includes(agentId)
+        ? current.filter((id) => id !== agentId)
+        : current.length < 4
+          ? [...current, agentId]
+          : current,
+    );
+  };
 
   useEffect(() => {
     if (!selectedMission) {
@@ -555,13 +568,14 @@ function MissionControl({
 
   const handlePlan = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (goal.trim().length < 8) return;
+    if (goal.trim().length < 8 || councilAgentIds.length === 1) return;
     setSubmitting(true);
     setActionError(null);
     try {
-      const mission = await planMission(goal.trim());
+      const mission = await planMission(goal.trim(), councilAgentIds);
       setSelectedMissionId(mission.id);
       setGoal("");
+      setCouncilAgentIds([]);
       await onRefresh();
     } catch (planError) {
       setActionError(planError instanceof Error ? planError.message : "Could not plan this mission.");
@@ -621,9 +635,34 @@ function MissionControl({
             placeholder="Describe a learning goal, coding task, research request, or other outcome…"
             aria-label="Mission goal"
           />
+          <fieldset className="council-selection" disabled={submitting}>
+            <legend>Optional specialist council</legend>
+            <p>Choose none for automatic routing, or select 2–4 specialists for sequential context-sharing and Nexus synthesis.</p>
+            <div className="council-options">
+              {agents.filter((agent) => agent.id !== "nexus").map((agent) => (
+                <label className={`council-option ${councilAgentIds.includes(agent.id) ? "council-option-selected" : ""}`} key={agent.id}>
+                  <input
+                    type="checkbox"
+                    checked={councilAgentIds.includes(agent.id)}
+                    disabled={!councilAgentIds.includes(agent.id) && councilAgentIds.length >= 4}
+                    onChange={() => toggleCouncilAgent(agent.id)}
+                  />
+                  <AgentAvatar agent={agent} />
+                  <span><strong>{agent.name}</strong><small>{agent.role}</small></span>
+                </label>
+              ))}
+            </div>
+            <small className="council-selection-hint" aria-live="polite">
+              {councilAgentIds.length === 1
+                ? "Select at least one more specialist, or clear this selection for automatic routing."
+                : councilAgentIds.length > 1
+                  ? `${councilAgentIds.length} specialists selected. Each receives prior completed results in order.`
+                  : "No specialists selected; Nexus will choose based on the request."}
+            </small>
+          </fieldset>
           <div className="mission-form-foot">
             <span><ShieldCheck size={14} /> Goal is sent to your local NEXORA backend.</span>
-            <button className="button button-primary" type="submit" disabled={submitting || goal.trim().length < 8}>
+            <button className="button button-primary" type="submit" disabled={submitting || goal.trim().length < 8 || councilAgentIds.length === 1}>
               {submitting ? <LoaderCircle size={15} className="spin-icon" /> : <Plus size={16} />}
               {submitting ? "Working…" : "Plan mission"}
             </button>
@@ -712,7 +751,7 @@ function MissionControl({
           )}
         </div>
       </div>
-      <div className="info-strip"><div className="info-icon"><Cpu size={17} /></div><div><strong>One shared execution service</strong><p>Agent profiles do not communicate independently. Nexus assigns tasks to one bounded backend executor and records each message.</p></div></div>
+      <div className="info-strip"><div className="info-icon"><Cpu size={17} /></div><div><strong>Context-sharing collaboration</strong><p>Specialists use the shared bounded backend service, not independent processes. In a council, each specialist receives completed prior outputs; Nexus records the handoffs and synthesizes the final response.</p></div></div>
     </>
   );
 }
@@ -886,13 +925,118 @@ function AgentMessenger({
   );
 }
 
-function CreativeStudio() {
+function CreativeStudio({
+  providerStatus,
+}: {
+  providerStatus: OrchestratorStatus["provider_status"];
+}) {
+  const [draft, setDraft] = useState("");
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
+  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const assistantMessage = [...messages]
+    .reverse()
+    .find((message) => message.role === "assistant");
+
+  useEffect(() => {
+    if (!conversationId || !pending) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      try {
+        const response = await fetchConversationMessages(conversationId, controller.signal);
+        setMessages(response.messages);
+        const latestAssistant = [...response.messages]
+          .reverse()
+          .find((message) => message.role === "assistant");
+        if (latestAssistant && latestAssistant.status !== "pending") {
+          setPending(false);
+        }
+      } catch (loadError) {
+        if (loadError instanceof DOMException && loadError.name === "AbortError") return;
+        setError(loadError instanceof Error ? loadError.message : "Unable to load the generated response.");
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 1000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [conversationId, pending]);
+
+  const handleGenerate = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const prompt = draft.trim();
+    if (prompt.length < 8 || sending || pending || providerStatus !== "configured") return;
+    setSending(true);
+    setError(null);
+    setMessages([]);
+    setConversationId(null);
+    try {
+      const conversation = await createConversation("Creative Studio");
+      const turn = await sendConversationMessage(conversation.id, prompt, "nova");
+      const response = await fetchConversationMessages(conversation.id);
+      setConversationId(conversation.id);
+      setMessages(response.messages);
+      setPending(
+        turn.status === "accepted"
+        && response.messages.some((message) => message.role === "assistant" && message.status === "pending"),
+      );
+      setDraft("");
+    } catch (generationError) {
+      setError(generationError instanceof Error ? generationError.message : "Unable to start text generation.");
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
     <>
-      <PageHeading eyebrow="IDEAS INTO ARTIFACTS" title={<>Creative <span className="text-gradient">studio.</span></>} subtitle="A space for future creative workflows, from first spark to polished output." />
-      <div className="studio-hero panel"><div className="studio-glow" /><div className="studio-icon"><WandSparkles size={23} /></div><div className="eyebrow">YOUR CREATIVE CANVAS</div><h2>Imagine what's<br /><span className="text-gradient">next.</span></h2><p>Creative generation is not connected. Your ideas won't be sent to a model in this preview.</p><button className="button button-primary" disabled><Plus size={16} /> Generation unavailable</button><div className="studio-decoration"><div><Sparkles size={16} /></div><div><AudioLines size={17} /></div><div><FileText size={16} /></div></div></div>
-      <div className="section-toolbar studio-toolbar"><div><h2>Start with a direction</h2><p>Creative tools will appear here when connected</p></div></div>
-      <div className="studio-types"><StudioType icon={Sparkles} title="Visual concepts" detail="Art direction & imagery" color="pink" /><StudioType icon={FileText} title="Writing room" detail="Words, stories & ideas" color="blue" /><StudioType icon={AudioLines} title="Sound lab" detail="Audio & sonic identity" color="violet" /><StudioType icon={Layers3} title="Brand system" detail="Identity & design systems" color="cyan" /></div>
+      <PageHeading
+        eyebrow="MODEL-BACKED TEXT CREATION"
+        title={<>Creative <span className="text-gradient">studio.</span></>}
+        subtitle="Generate concepts and drafts with Nova using the configured backend model. Responses are not independently verified."
+        action={<span className={`connection-pill ${providerStatus !== "configured" ? "provider-unavailable" : ""}`}><span />{providerStatus === "configured" ? "Text provider configured" : "AI provider unavailable"}</span>}
+      />
+      {providerStatus !== "configured" && <div className="mission-alert" role="status"><AlertCircle size={16} />Configure a backend model provider to generate text. No image, audio, or video generation provider is connected.</div>}
+      <section className="panel creative-workspace">
+        <form onSubmit={handleGenerate}>
+          <label htmlFor="creative-brief">Creative brief</label>
+          <textarea
+            id="creative-brief"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            minLength={8}
+            maxLength={8000}
+            required
+            disabled={sending || pending}
+            placeholder="Describe the concept, audience, tone, and format you want Nova to draft…"
+          />
+          <div className="creative-form-footer">
+            <span>Nova · text only · saved to persistent conversation history</span>
+            <button className="button button-primary" type="submit" disabled={sending || pending || draft.trim().length < 8 || providerStatus !== "configured"}>
+              {sending || pending ? <LoaderCircle size={15} className="spin-icon" /> : <Sparkles size={15} />}
+              {sending ? "Starting…" : pending ? "Generating…" : "Generate text"}
+            </button>
+          </div>
+        </form>
+        {error && <div className="mission-alert" role="alert"><AlertCircle size={16} />{error}</div>}
+        {pending && <LoadingLine label="Nova is working through the shared model-backed execution service…" />}
+        {assistantMessage?.status === "completed" && (
+          <div className="creative-result">
+            <div className="creative-result-heading"><strong>Model-generated draft · not independently verified</strong><span>Nova via Nexus</span></div>
+            <p>{assistantMessage.content}</p>
+            {conversationId && <small>Saved conversation: {conversationId}</small>}
+          </div>
+        )}
+        {assistantMessage?.status === "failed" && (
+          <div className="mission-alert" role="alert"><AlertCircle size={16} />{assistantMessage.content || "The model request failed; no generated result is available."}</div>
+        )}
+      </section>
+      <div className="section-toolbar studio-toolbar"><div><h2>Other media tools</h2><p>Only text generation is connected; unavailable providers remain disabled.</p></div></div>
+      <div className="studio-types"><StudioType icon={Sparkles} title="Image generation" detail="No image provider configured" color="pink" /><StudioType icon={AudioLines} title="Audio generation" detail="No audio provider configured" color="violet" /><StudioType icon={FileText} title="Document analysis" detail="No secure document workflow" color="blue" /><StudioType icon={Layers3} title="Design export" detail="No artifact export connected" color="cyan" /></div>
     </>
   );
 }

@@ -26,3 +26,13 @@ class ModelResponse(BaseModel):
     input_tokens: int | None = Field(default=None, ge=0)
     output_tokens: int | None = Field(default=None, ge=0)
     usage_source: Literal["provider", "estimated"] = "estimated"
+
+
+class ProviderConnectivityResult(BaseModel):
+    status: Literal["connected", "failed", "provider_not_configured"]
+    provider: str
+    model: str | None
+    http_status: int | None = None
+    google_error_code: str | None = None
+    exception_type: str | None = None
+    message: str

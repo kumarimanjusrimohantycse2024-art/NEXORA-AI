@@ -159,9 +159,15 @@ class ModelGateway:
                 status="failed",
                 error_code="provider_request_failed",
             )
+            safe_message = (
+                str(error)
+                if provider.name == "gemini"
+                and (error.http_status is not None or error.exception_type is not None)
+                else "The configured model provider request failed."
+            )
             raise ModelGatewayError(
                 "provider_request_failed",
-                "The configured model provider request failed.",
+                safe_message,
             ) from error
         except Exception as error:
             self._store.finish_usage(
@@ -173,8 +179,8 @@ class ModelGateway:
             )
             raise ModelGatewayError(
                 "provider_request_failed",
-                "The configured model provider request failed.",
-            ) from error
+                f"Provider integration failed ({type(error).__name__}); details omitted.",
+            ) from None
 
         input_tokens = response.input_tokens or input_estimate
         output_tokens = response.output_tokens or self._estimate_tokens(response.content or "")
